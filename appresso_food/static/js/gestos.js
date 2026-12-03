@@ -5,7 +5,7 @@
     const CONFIANZA = 0.8;  // por debajo la red "duda" y deciden las reglas de distancias
     const MS_SOSTENER = (k) => (k === "ayuda" ? 3000 : 1500);  // la ayuda pide más tiempo para no activarse sin querer
     const MS_INACTIVO = 30000;  // kiosko: si nadie hace nada, la siguiente persona no hereda el pedido
-    const { clasificar, clave, crearTemporizador, elegirMano, rasgos, desdeClave } = window.GestosReglas;
+    const { clasificar, clave, crearTemporizador, elegirMano, rasgos, desdeClave, crearPractica } = window.GestosReglas;
     const $ = (id) => document.getElementById(id);
     const combos = [...document.querySelectorAll(".combo")];
     const video = $("video"), lienzo = $("lienzo");
@@ -27,6 +27,13 @@
     let prediciendo = false;
     let primerCuadro = true;
     let ultimaActividad = 0;
+    // Modo práctica: tras encender la cámara la persona prueba cada gesto; se reconocen pero no tocan el pedido.
+    const RETOS = [...document.querySelectorAll("#practica-retos [data-reto]")];
+    let practica = null;           // contador de crearPractica mientras se practica
+    let practicaCompleta = false;
+    let practicaHecha = false;     // ya practicó (o la saltó): no se le vuelve a abrir al reencender la cámara
+    let aceptoCamara = false;      // aceptó el aviso de la cámara en esta visita
+    const PRACTICA_INICIO = ["Modo práctica: haz cada gesto de la lista", "Sostén cada uno hasta llenar la barra. Nada se agrega a tu pedido."];
 
     const DEPURAR = location.search.includes("debug");  // /gestos?debug muestra quién leyó el gesto (red o reglas)
     const pesos = (n) => "$" + n.toLocaleString("es-CO", { maximumFractionDigits: 0 });
@@ -197,6 +204,40 @@
         mostrar("Listo para un nuevo pedido", "Se reinició por inactividad. ¿Comer aquí (1 dedo) o para llevar (2 dedos)?");
     }
 
+    function iniciarPractica() {
+        practica = crearPractica(RETOS.map((li) => li.dataset.reto));
+        practicaCompleta = false;
+        RETOS.forEach((li) => li.classList.remove("hecho"));
+        $("practica").hidden = false;
+        $("practicar").hidden = true;
+        mostrar(...PRACTICA_INICIO);
+    }
+
+    function terminarPractica() {
+        practica = null;
+        practicaHecha = true;
+        $("practica").hidden = true;
+        $("practicar").hidden = !modelo;
+        if (paraLlevar === null) bienvenida();
+        else mostrar("¡A pedir!", "Muestra de 1 a 4 dedos para elegir un combo");
+    }
+
+    // En práctica el gesto solo se marca en la lista; la palma abierta no llama al empleado.
+    function practicar(gesto) {
+        const k = clave(gesto);
+        if (practicaCompleta && k === "confirmar") return terminarPractica();  // ya sabe todo: 👍 empieza el pedido
+        const r = practica.marcar(k);
+        RETOS.find((li) => li.dataset.reto === k)?.classList.add("hecho");
+        if (r.completo) {
+            practicaCompleta = true;
+            return mostrar("¡Lo lograste! Ya sabes todos los gestos", "👍 Pulgar arriba o toca «Empezar mi pedido»");
+        }
+        const nombre = texto(gesto).replace(/^Veo /, "");
+        const faltan = r.faltan === 1 ? "Te falta 1 gesto" : `Te faltan ${r.faltan} gestos`;
+        const aviso = k === "ayuda" ? " En práctica no avisamos al empleado." : " Nada se agrega a tu pedido.";
+        mostrar(r.nuevo ? `¡Bien! ${nombre}` : `Ya practicaste: ${nombre}`, faltan + "." + aviso);
+    }
+
     async function pedirAyuda() {
         mostrar("Avisando a un empleado…");
         try {
@@ -260,7 +301,8 @@
         if (primerCuadro) {  // el primer cuadro tarda unos segundos (el modelo "calienta"): recién ahora está listo
             primerCuadro = false;
             ultimaActividad = ahora;
-            mostrar("Listo: muestra de 1 a 4 dedos", red ? "Reconoce los gestos la red neuronal entrenada" : "Sostén el gesto hasta que la barra se llene");
+            if (practica) mostrar(...PRACTICA_INICIO);
+            else mostrar("Listo: muestra de 1 a 4 dedos", red ? "Reconoce los gestos la red neuronal entrenada" : "Sostén el gesto hasta que la barra se llene");
         }
         // Con dos manos (o una en una foto o pantalla del fondo) se usa la más cercana; ver GestosReglas.elegirMano.
         const { mano, lejos, revisadas } = elegirMano(manos, video.videoHeight);
@@ -278,7 +320,7 @@
         const otra = revisadas.length > 1 ? " · uso la mano más cercana" : "";
         $("lectura").textContent = lejos ? "Acércate un poco a la cámara"
             : gesto ? texto(gesto) + seguridad + otra : mano ? "No reconozco ese gesto" : "No veo tu mano";
-        if (r.disparar) actuar(ultimoGesto[r.clave]);
+        if (r.disparar) (practica ? practicar : actuar)(ultimoGesto[r.clave]);
         if ((elegido || carrito.length || paraLlevar !== null) && ahora - ultimaActividad > MS_INACTIVO) reiniciar();
     }
 
@@ -294,6 +336,8 @@
                 $("activar").disabled = false;
                 CamaraMano.dibujar(lienzo, video, null, conexiones);
                 $("lectura").textContent = "";
+                $("practicar").hidden = true;
+                if (practica) { practica = null; practicaHecha = false; $("practica").hidden = true; }
             },
         });
         if (!modelo) {
@@ -302,6 +346,14 @@
         }
         conexiones = modelo.getConnections();
         CamaraMano.pausarConPestana(modelo, video, alDetectar);
+        if (practicaHecha) $("practicar").hidden = false;
+        else iniciarPractica();
+    }
+
+    // Antes de la primera vez se explica qué se hace con la imagen; quien no quiera, pide tocando.
+    function pedirCamara() {
+        if (aceptoCamara) return activar();
+        $("aviso-camara").showModal();
     }
 
     // Con JavaScript el botón de cada combo lo agrega al carrito en vez de enviarlo solo.
@@ -331,7 +383,24 @@
         if (elegido !== form) elegir(form);
         elegirCantidad(Number(e.target.value));
     }));
-    $("activar").addEventListener("click", activar);
+    $("activar").addEventListener("click", pedirCamara);
+    $("aviso-camara-si").addEventListener("click", () => {
+        aceptoCamara = true;
+        $("aviso-camara").close();
+        activar();
+    });
+    $("aviso-camara-no").addEventListener("click", () => {
+        $("aviso-camara").close();
+        mostrar("Pide tocando la pantalla", "Toca un combo para agregarlo. Puedes encender la cámara cuando quieras.");
+    });
+    $("practicar").addEventListener("click", iniciarPractica);
+    $("practica-listo").addEventListener("click", terminarPractica);
+    // "Practicar ahora" desde el tutorial: con la cámara apagada pasa primero por el aviso.
+    document.addEventListener("tutorial:practicar", () => {
+        practicaHecha = false;
+        if (modelo) iniciarPractica();
+        else if (!$("activar").disabled) pedirCamara();
+    });
     $("ayuda").addEventListener("click", pedirAyuda);
     $("oferta-si").addEventListener("click", () => responderOferta(true));
     $("oferta-no").addEventListener("click", () => responderOferta(false));

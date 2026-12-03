@@ -127,6 +127,16 @@ class PrivacidadTest(_ConBaseTemporal):
         self.assertIn('id="aviso-privacidad"', html)
         self.assertIn('href="/privacidad#camara"', html)
 
+    def test_antes_de_la_camara_hay_aviso_tutorial_y_practica(self):
+        html = self.client.get("/gestos").text
+        for texto in ('id="aviso-camara"', "No grabamos video ni guardamos fotos", "Prefiero pedir tocando",
+                      'id="tutorial"', 'class="button secondary abrir-tutorial"', 'id="practica"'):
+            self.assertIn(texto, html)
+        retos = ("combo1", "combo2", "combo3", "combo4", "confirmar", "cancelar", "ayuda")
+        for reto in retos:  # las mismas claves que reconoce el kiosko (GestosReglas.CLASES sin "nada")
+            self.assertIn(f'data-reto="{reto}"', html)
+        self.assertIn("modo práctica", self.client.get("/privacidad").text)
+
 
 if __name__ == "__main__":
     unittest.main()

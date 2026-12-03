@@ -235,3 +235,83 @@ html.alto-contraste .panel, html.alto-contraste .combo { border: 2px solid #000;
 .kiosko__equipo a { color: inherit; }
 .solo-lectores { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .bienvenida__opcion span { font-size: 3rem; line-height: 1; }
+
+/* Inicio del visor: tutorial y cámara */
+.visor__botones { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
+.visor__nota { font-size: .9rem; opacity: .85; }
+.visor__inicio a { color: var(--crema); }
+.visor__inicio .primary-btn { background: var(--resalte); color: var(--text); }  /* el botón negro se perdía en el visor negro */
+
+/* Manos de Noto Emoji (tutorial y práctica). En el tutorial: entran con un rebote, tiemblan apenas mientras
+   se sostiene el gesto y saltan al completarlo. */
+.mano { display: block; width: 100%; height: auto; }
+.mano--entra { animation: mano-entra .55s cubic-bezier(.3, 1.5, .5, 1) both; }
+.tutorial--sosteniendo .mano { animation: mano-sostiene .5s ease-in-out infinite alternate; }
+.tutorial--hecho .mano { animation: mano-listo .5s cubic-bezier(.3, 1.6, .5, 1); }
+@keyframes mano-entra { from { opacity: 0; transform: translateY(24px) scale(.6) rotate(-12deg); } to { opacity: 1; transform: none; } }
+@keyframes mano-sostiene { from { transform: rotate(-2.5deg) scale(1); } to { transform: rotate(2.5deg) scale(1.03); } }
+@keyframes mano-listo { 0% { transform: scale(1); } 40% { transform: scale(1.14) translateY(-6px); } 100% { transform: scale(1); } }
+
+/* Diálogos del kiosko (aviso de la cámara y tutorial) */
+.modal { width: min(640px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 24px; border: 0; border-radius: 20px;
+    background: var(--panel); color: var(--text); box-shadow: 0 24px 60px var(--shadow); }
+.modal::backdrop { background: rgba(42, 33, 28, .6); }
+.modal h2 { margin: 0 0 8px; font-family: var(--fuente-titulos); color: var(--marca-oscura); }
+.modal__botones { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; margin-top: 18px; }
+
+.aviso-camara__lista { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 12px; }
+.aviso-camara__lista li { display: flex; gap: 12px; align-items: flex-start; }
+.aviso-camara__lista span { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--crema-3); font-size: 1.2rem; }
+.aviso-camara__lista p { margin: 0; }
+.aviso-camara__ley { margin: 0; font-size: .9rem; color: var(--muted); }
+
+.tutorial__cabeza { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.tutorial__cerrar { border: 0; background: none; font-size: 2rem; line-height: 1; color: var(--muted); cursor: pointer; padding: 0 6px; }
+.tutorial__escena { display: grid; grid-template-columns: minmax(120px, 200px) 1fr; gap: 20px; align-items: center; margin-top: 8px;
+    padding: 18px; border-radius: 16px; background: var(--text); color: var(--crema); }
+.tutorial__mano { display: grid; justify-items: center; gap: 8px; }
+.tutorial__mano .mano { max-width: 170px; filter: drop-shadow(0 8px 14px rgba(0, 0, 0, .35)); }
+.tutorial__gesto { padding: 4px 12px; border-radius: 999px; background: var(--resalte); color: var(--text); font-weight: 800; text-align: center; }
+.tutorial__pantalla { display: grid; gap: 8px; }
+.tutorial__sosten { font-weight: 700; }
+.tutorial__pantalla .progreso { margin: 0; background: rgba(255, 255, 255, .2); }
+.tutorial__pantalla .progreso div { transition: none; background: var(--resalte); }
+.tutorial__resultado { min-height: 2.6em; margin: 6px 0 0; padding: 10px 14px; border-radius: 12px; background: #fff; color: var(--marca-oscura);
+    font-family: var(--fuente-titulos); font-size: 1.3rem; font-weight: 600; opacity: 0; transform: translateY(8px) scale(.96); transition: opacity .25s, transform .25s; }
+.tutorial--hecho .tutorial__resultado { opacity: 1; transform: none; }
+.tutorial__texto { margin-top: 14px; min-height: 6.2em; }
+.tutorial__texto small { color: var(--muted); font-weight: 700; }
+.tutorial__texto h3 { margin: 2px 0 4px; font-family: var(--fuente-titulos); font-size: 1.35rem; }
+.tutorial__texto p { margin: 0; }
+.tutorial__linea { display: flex; gap: 6px; margin-top: 12px; }
+.tutorial__segmento { flex: 1; height: 8px; padding: 0; border: 0; border-radius: 999px; background: var(--crema-3); overflow: hidden; cursor: pointer; }
+.tutorial__segmento span { display: block; width: 0; height: 100%; background: var(--marca); }
+.tutorial__segmento[aria-current="step"] { outline: 2px solid var(--marca); outline-offset: 2px; }
+.tutorial__credito { margin: 12px 0 0; font-size: .78rem; color: var(--muted); text-align: right; }
+@media (max-width: 520px) {
+    .modal { padding: 18px; }
+    .tutorial__escena { grid-template-columns: 1fr; justify-items: center; text-align: center; }
+    .tutorial__mano .mano { max-width: 120px; }
+    .tutorial__pantalla { width: 100%; }
+}
+
+/* Modo práctica */
+.practica { margin-top: 14px; padding: 16px; border: 2px dashed var(--resalte); border-radius: 16px; background: #fffaf0; }
+.practica h2 { margin: 0; font-family: var(--fuente-titulos); font-size: 1.25rem; color: var(--marca-oscura); }
+.practica h2 small { display: inline-block; margin-left: 6px; padding: 2px 10px; border-radius: 999px; background: var(--resalte);
+    color: var(--text); font-family: var(--fuente); font-size: .75rem; font-weight: 800; vertical-align: middle; }
+.practica > p { margin: 6px 0 10px; color: var(--muted); }
+.practica__retos { list-style: none; margin: 0 0 14px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+.practica__retos li { position: relative; display: grid; justify-items: center; gap: 4px; padding: 8px 6px; border: 2px solid var(--border);
+    border-radius: 12px; background: #fff; font-size: .85rem; font-weight: 700; text-align: center; }
+.practica__retos .mano { width: 48px; }
+.practica__retos li.hecho .mano { animation: mano-listo .5s cubic-bezier(.3, 1.6, .5, 1); }
+.practica__retos li.hecho { border-color: var(--success); background: #eef8ee; }
+.practica__retos li.hecho::after { content: "✓"; position: absolute; top: 4px; right: 6px; color: var(--success); font-weight: 900; }
+.gestos__practicar { margin-top: 12px; }
+.gestos__practicar[hidden] { display: none; }  /* .button fija display y taparía el hidden */
+
+@media (prefers-reduced-motion: reduce) {
+    .tutorial__resultado { transition: none; }
+    .mano, .tutorial .mano, .practica__retos .mano { animation: none !important; }
+}

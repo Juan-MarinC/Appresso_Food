@@ -1,11 +1,12 @@
 {% extends "base.html" %}
+{% from "_mano.html" import mano %}
 {% set pagina = "gestos" %}
 {% set subpagina = "pedir" %}
 
 {% block titulo %}Pedir con gestos - Appresso Food{% endblock %}
 
 {% block estilos %}
-  <link rel="stylesheet" href="/static/css/gestos.css?v=5">
+  <link rel="stylesheet" href="/static/css/gestos.css?v=7">
 {% endblock %}
 
 {% block shell_clase %} shell--kiosko{% endblock %}
@@ -27,8 +28,12 @@
             <video id="video" playsinline muted></video>
             <canvas id="lienzo" aria-hidden="true"></canvas>
             <div class="visor__inicio" id="visor-inicio">
-                <p>Solo se leen los puntos de tu mano. Nada se graba ni se envía. <a href="/privacidad#camara">Más información</a></p>
-                <button type="button" class="primary-btn" id="activar">Activar cámara</button>
+                <p><strong>¿Primera vez?</strong> Mira cómo se pide y luego practica: la práctica no cuenta para tu pedido.</p>
+                <div class="visor__botones">
+                    <button type="button" class="button secondary abrir-tutorial">▶ Ver cómo se pide</button>
+                    <button type="button" class="primary-btn" id="activar">Activar cámara</button>
+                </div>
+                <p class="visor__nota">Nada se graba ni se envía. <a href="/privacidad#camara">Más información</a></p>
             </div>
         </div>
         <div class="estado" role="status" aria-live="polite">
@@ -38,9 +43,26 @@
         <div class="progreso" aria-hidden="true"><div id="progreso-barra"></div></div>
         <p class="lectura" id="lectura" aria-hidden="true"></p>
 
+        <!-- Modo práctica: la cámara reconoce los gestos pero no cambian el pedido (lo maneja gestos.js). -->
+        <section class="practica" id="practica" aria-labelledby="practica-titulo" hidden>
+            <h2 id="practica-titulo">Modo práctica <small>no cuenta para tu pedido</small></h2>
+            <p>Haz cada gesto y sostenlo hasta llenar la barra.</p>
+            <ul class="practica__retos" id="practica-retos">
+                <li data-reto="combo1">{{ mano("combo1") }}<span>1 dedo</span></li>
+                <li data-reto="combo2">{{ mano("combo2") }}<span>2 dedos</span></li>
+                <li data-reto="combo3">{{ mano("combo3") }}<span>3 dedos</span></li>
+                <li data-reto="combo4">{{ mano("combo4") }}<span>4 dedos</span></li>
+                <li data-reto="confirmar">{{ mano("confirmar") }}<span>Pulgar arriba</span></li>
+                <li data-reto="cancelar">{{ mano("cancelar") }}<span>Puño</span></li>
+                <li data-reto="ayuda">{{ mano("ayuda") }}<span>Palma abierta</span></li>
+            </ul>
+            <button type="button" class="primary-btn" id="practica-listo">Empezar mi pedido</button>
+        </section>
+        <button type="button" class="button secondary gestos__practicar" id="practicar" hidden>✋ Practicar los gestos otra vez</button>
+
         <details class="plegable">
             <summary>¿Cómo pido con gestos?</summary>
-            <p class="guia__nota">Sostén cada gesto hasta llenar la barra.</p>
+            <p class="guia__nota">Sostén cada gesto hasta llenar la barra. <button type="button" class="enlace abrir-tutorial">Ver el tutorial</button></p>
             <ul class="guia">
                 <li><span aria-hidden="true">☝️</span> <strong>1 a 4 dedos</strong> elige ese combo; otra vez, cuántos</li>
                 <li><span aria-hidden="true">👍</span> <strong>Pulgar arriba</strong> agrega; otra vez, confirma</li>
@@ -137,11 +159,61 @@
         </div>
     </div>
 </div>
+<!-- Antes de encender la cámara: qué se hace (y qué no) con la imagen. -->
+<dialog class="modal aviso-camara" id="aviso-camara" aria-labelledby="aviso-camara-titulo">
+    <h2 id="aviso-camara-titulo">Antes de encender la cámara</h2>
+    <p>Así cuidamos tu imagen:</p>
+    <ul class="aviso-camara__lista">
+        <li><span aria-hidden="true">🚫</span><p><strong>No grabamos video ni guardamos fotos.</strong> La imagen se procesa solo en este equipo y nunca sale de él.</p></li>
+        <li><span aria-hidden="true">✋</span><p><strong>Solo leemos tu mano.</strong> En cada imagen se calculan 21 puntos de la mano y se descartan enseguida. No se lee tu cara.</p></li>
+        <li><span aria-hidden="true">🧾</span><p><strong>Al servidor solo llega tu pedido:</strong> los combos, las cantidades y tu nombre si lo escribes.</p></li>
+        <li><span aria-hidden="true">🎬</span><p><strong>El video de ayuda es una animación.</strong> No muestra ni graba a nadie, y lo que hagas en la práctica no se guarda.</p></li>
+        <li><span aria-hidden="true">👆</span><p><strong>La cámara es opcional.</strong> También puedes pedir tocando la pantalla. El navegador te muestra cuando está encendida.</p></li>
+    </ul>
+    <p class="aviso-camara__ley">Según la Ley 1581 de 2012. <a href="/privacidad#camara" target="_blank" rel="noopener">Leer la política completa</a></p>
+    <div class="modal__botones">
+        <button type="button" class="button secondary" id="aviso-camara-no">Prefiero pedir tocando</button>
+        <button type="button" class="primary-btn" id="aviso-camara-si" autofocus>Entendido, encender cámara</button>
+    </div>
+</dialog>
+
+<!-- Tutorial "en video": animación por pasos que maneja gestos-tutorial.js; no usa la cámara. -->
+<dialog class="modal tutorial" id="tutorial" aria-labelledby="tutorial-titulo">
+    <div class="tutorial__cabeza">
+        <h2 id="tutorial-titulo">Así se pide con gestos</h2>
+        <button type="button" class="tutorial__cerrar" id="tutorial-cerrar" aria-label="Cerrar el tutorial">×</button>
+    </div>
+    <div class="tutorial__escena">
+        <div class="tutorial__mano">
+            {{ mano("combo1") }}
+            <span class="tutorial__gesto" id="tutorial-gesto"></span>
+        </div>
+        <div class="tutorial__pantalla">
+            <span class="tutorial__sosten">Sostén el gesto…</span>
+            <div class="progreso"><div id="tutorial-barra"></div></div>
+            <p class="tutorial__resultado" id="tutorial-resultado"></p>
+        </div>
+    </div>
+    <div class="tutorial__texto" aria-live="polite">
+        <small id="tutorial-numero"></small>
+        <h3 id="tutorial-paso-titulo"></h3>
+        <p id="tutorial-paso-texto"></p>
+    </div>
+    <div class="tutorial__linea" id="tutorial-linea" role="group" aria-label="Pasos del tutorial"></div>
+    <div class="modal__botones">
+        <button type="button" class="button secondary" id="tutorial-anterior" aria-label="Paso anterior">◀</button>
+        <button type="button" class="button secondary" id="tutorial-play">⏸ Pausar</button>
+        <button type="button" class="button secondary" id="tutorial-siguiente" aria-label="Paso siguiente">▶</button>
+        <button type="button" class="primary-btn" id="tutorial-practicar">Practicar ahora</button>
+    </div>
+    <p class="tutorial__credito">Ilustraciones de manos: <a href="https://github.com/googlefonts/noto-emoji" target="_blank" rel="noopener">Noto Emoji</a> de Google (Apache 2.0).</p>
+</dialog>
 <p class="kiosko__equipo">Para el equipo: <a href="/entrenar">Entrenar la red</a> · <a href="/gestos/ml5">ml5.js</a></p>
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/gestos-reglas.js"></script>
+<script src="/static/js/gestos-reglas.js?v=2"></script>
 <script src="/static/js/camara-mano.js?v=3"></script>
-<script src="/static/js/gestos.js?v=5"></script>
+<script src="/static/js/gestos-tutorial.js?v=2"></script>
+<script src="/static/js/gestos.js?v=6"></script>
 {% endblock %}
