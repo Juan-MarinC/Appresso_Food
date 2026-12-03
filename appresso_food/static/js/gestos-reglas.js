@@ -99,7 +99,19 @@
         return k.startsWith("combo") ? { tipo: "combo", numero: Number(k.slice(5)) } : { tipo: k };
     }
 
-    const api = { clasificar, clave, crearTemporizador, muyLejos, elegirMano, CONFIANZA_MANO, rasgos, desdeClave, CLASES };
+    // Modo práctica del kiosko: lleva la cuenta de los gestos (claves) ya practicados; ninguno toca el pedido.
+    function crearPractica(retos) {
+        const hechos = new Set();
+        return {
+            marcar(k) {
+                const nuevo = retos.includes(k) && !hechos.has(k);
+                if (nuevo) hechos.add(k);
+                return { nuevo, faltan: retos.length - hechos.size, completo: hechos.size === retos.length };
+            },
+        };
+    }
+
+    const api = { clasificar, clave, crearTemporizador, muyLejos, elegirMano, CONFIANZA_MANO, rasgos, desdeClave, CLASES, crearPractica };
     if (typeof module !== "undefined" && module.exports) module.exports = api;
     else raiz.GestosReglas = api;
 })(typeof window !== "undefined" ? window : globalThis);

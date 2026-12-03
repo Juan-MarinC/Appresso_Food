@@ -2,7 +2,7 @@
 // Ejecutar: node --test tests/gestos_reglas.test.js
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { clasificar, clave, crearTemporizador, muyLejos, elegirMano, rasgos, desdeClave, CLASES } = require("../appresso_food/static/js/gestos-reglas.js");
+const { clasificar, clave, crearTemporizador, muyLejos, elegirMano, rasgos, desdeClave, CLASES, crearPractica } = require("../appresso_food/static/js/gestos-reglas.js");
 
 // Mano derecha de frente, coordenadas de imagen (la y crece hacia abajo). Muñeca en (0, 100).
 function mano({ dedos = [], pulgar = "doblado" }) {
@@ -166,4 +166,12 @@ test("una mano pequeña (pantalla del fondo) se descarta; si es la única, se pi
 test("sin el dato de confianza (pruebas o versiones viejas de ml5) la mano se acepta", () => {
     const m = mano({ dedos: D.slice(0, 1) });
     assert.equal(elegirMano([m], 480).mano, m);
+});
+
+test("la práctica marca cada gesto una sola vez y avisa cuando están todos", () => {
+    const practica = crearPractica(["combo1", "confirmar"]);
+    assert.deepEqual(practica.marcar("combo1"), { nuevo: true, faltan: 1, completo: false });
+    assert.deepEqual(practica.marcar("combo1"), { nuevo: false, faltan: 1, completo: false });  // repetido no cuenta
+    assert.deepEqual(practica.marcar("combo9"), { nuevo: false, faltan: 1, completo: false });  // gesto fuera de la lista
+    assert.deepEqual(practica.marcar("confirmar"), { nuevo: true, faltan: 0, completo: true });
 });

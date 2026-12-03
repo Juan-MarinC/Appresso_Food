@@ -1,0 +1,7 @@
+{# Mano de cada gesto para el tutorial y la práctica de /gestos: ilustraciones de Noto Emoji (Google, Apache 2.0),
+   ver static/img/manos/LEEME.md. La pose es la misma clave que usa el kiosko (GestosReglas.clave). #}
+{% macro mano(pose, clase="") -%}
+{%- set archivos = {"combo1": "uno", "combo2": "dos", "combo3": "tres", "combo4": "cuatro",
+                    "confirmar": "pulgar", "cancelar": "puno", "ayuda": "palma"} -%}
+<img class="mano {{ clase }}" src="/static/img/manos/{{ archivos[pose] }}.svg" alt="" width="128" height="128" data-pose="{{ pose }}">
+{%- endmacro %}
