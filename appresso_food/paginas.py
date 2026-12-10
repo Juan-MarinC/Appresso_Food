@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from appresso_food.antifraude import fraud_routes
 from appresso_food.antifraude.fraud_service import STATUS_VALID
 from appresso_food.api import gestos_api
+from appresso_food.api.api_helpers import error_response, json_body, read_json_object
 from appresso_food.nucleo import analitica, facturacion, mapa, ranking, runtime, storage
 from appresso_food.nucleo.limpieza import duplicados, duplicados_ingenuo, nombre_propio, normalizar_texto, reporte_calidad
 from appresso_food.nucleo.algorithms import (
@@ -81,6 +82,7 @@ def _common_context(request: Request) -> dict:
         "popular_product_names": {name for name, _ in top},
         "served_by": request.cookies.get(SERVED_BY_COOKIE, ""),
         "pedido_token": secrets.token_urlsafe(16),  # cada formulario nuevo trae el suyo
+        "sedes_recogida": mapa.sedes_recogida(),
         "token_equipo": gestos_api.token_para(request) or "",  # solo el equipo del local puede dar descuentos
     }
 
@@ -240,6 +242,7 @@ async def attend_help(aviso_id: int):
 # --- Pedidos ---
 MAX_CANTIDAD = 50  # por producto; más que eso en un kiosko es un error de dedo
 MAX_NOMBRE = 60
+MAX_DIRECCION = 160
 # Un doble clic o recargar la confirmación reenvía el mismo formulario: con su token se devuelve el pedido ya hecho.
 # shortcut: en memoria y solo los últimos 200; pasar a una columna en orders si se usan varios workers.
 _pedidos_por_token: "OrderedDict[str, runtime.OrderResult]" = OrderedDict()
@@ -255,6 +258,8 @@ def _confirmacion(request: Request, result: runtime.OrderResult):
             "warnings": result.warnings,
             "factura": result.factura or facturacion.factura_de(result.order.order_id),
             "top_products": ranking.most_ordered(5),
+            "preparacion_min": mapa.PREPARACION_MIN,
+            "sede_info": mapa._sede(result.order.sede) if result.order.sede else None,
         },
     )
 
@@ -326,6 +331,39 @@ async def create_order(
     if not items:
         return rechazar("Selecciona al menos un producto con cantidad mayor a cero.")
 
+    # ======================================================================
+    # [EXPOSICIÓN] DOMICILIO MARCADO EN EL MAPA
+    # El navegador manda el punto (lat, lng) y la dirección; la sede, la ruta y el tiempo los recalcula el servidor.
+    # ======================================================================
+    entrega = None
+    if channel == CHANNEL_DOMICILIO and (form.get("lat") or form.get("lng")):
+        try:
+            lat, lng = float(str(form.get("lat"))), float(str(form.get("lng")))
+        except ValueError:
+            return rechazar("La ubicación marcada en el mapa no es válida. Márcala de nuevo.")
+        direccion = normalizar_texto(form.get("direccion") or "")
+        if not direccion:
+            return rechazar("Escribe la dirección de entrega (calle, número y apartamento o casa).")
+        if len(direccion) > MAX_DIRECCION:
+            return rechazar(f"La dirección puede tener máximo {MAX_DIRECCION} caracteres.")
+        cotizacion = mapa.cotizar(lat, lng)
+        if not cotizacion["ok"]:
+            return rechazar(cotizacion["mensaje"])
+        entrega = {**cotizacion, "lat": round(lat, 6), "lng": round(lng, 6), "direccion": direccion}
+    elif channel == CHANNEL_DOMICILIO and not neighborhood:
+        return rechazar("Marca en el mapa dónde te llevamos el pedido.")
+
+    # Recoger en una sede: la hora la valida el servidor contra el horario de la sede (el kiosko no manda sede).
+    recogida = None
+    if channel == CHANNEL_LOCAL and form.get("recoger") and not form.get("sede"):
+        return rechazar("Elige la sede donde recoges tu pedido.")
+    if channel == CHANNEL_LOCAL and form.get("sede"):
+        sede = str(form.get("sede"))
+        hora, error = mapa.validar_recogida(sede, str(form.get("recoger_a") or ""))
+        if error:
+            return rechazar(error)
+        recogida = {"sede": sede, "recoger_a": hora.isoformat(timespec="minutes")}
+
     try:
         result = runtime.place_order(
             client=client or "Cliente",
@@ -336,6 +374,8 @@ async def create_order(
             para_llevar=form.get("para_llevar") == "1",
             notas=", ".join(n for n in NOTAS_COCINA if n in form.getlist("nota")) or None,
             descuento_pct=descuento,
+            entrega=entrega,
+            recogida=recogida,
         )
     except (CoverageError, StockError, facturacion.FacturaError) as exc:
         return rechazar(str(exc))
@@ -352,15 +392,22 @@ async def create_order(
 
 @router.get("/api/domicilios/mapa")
 async def delivery_map():
+    """Sedes (con cobertura y si están abiertas) y grafo de barrios con coordenadas, para dibujar el mapa."""
     return mapa.datos_mapa()
 
 
-@router.get("/api/domicilios/ruta")
-async def delivery_route(barrio: str):
-    resultado = mapa.ruta_a(barrio)
-    if resultado is None:
-        return JSONResponse({"ok": False, "motivo": "FUERA_DE_COBERTURA", "mensaje": f"{barrio} no está en la zona de cobertura."}, status_code=404)
-    return resultado
+@router.post("/api/domicilios/cotizar", openapi_extra=json_body({"lat": 6.2088, "lng": -75.5674}, "Punto exacto de entrega"))
+async def delivery_quote(request: Request):
+    """Qué sede atiende un punto del mapa y en cuánto llega. POST para que la ubicación no quede en la URL."""
+    datos, error = await read_json_object(request)
+    if error:
+        return error
+    try:
+        lat, lng = float(datos.get("lat")), float(datos.get("lng"))
+    except (TypeError, ValueError):
+        return error_response(422, "UBICACION_INVALIDA", "Envíe lat y lng como números.")
+    cotizacion = mapa.cotizar(lat, lng)
+    return JSONResponse(cotizacion, status_code=200 if cotizacion["ok"] else 422)
 
 
 @router.get("/cocina")
@@ -374,6 +421,7 @@ async def kitchen(request: Request):
             "request": request,
             "pending_orders": [o for o in pending_orders if o],
             "dispatch_list": dispatch_list,
+            "domicilios": {e.order_id: storage.get_order(e.order_id) for e in dispatch_list},  # sede y dirección
             "undo_preview": undo_preview,
             "token": gestos_api.token_para(request) or "",
         },

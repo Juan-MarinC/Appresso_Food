@@ -1,0 +1,37 @@
+{# Mapa real de domicilios (Leaflet + OpenStreetMap), manejado por static/js/envios.js.
+   modo "pedido" (portada): el cliente marca su punto exacto y la dirección; los campos van al formulario del pedido
+   con form="order-form". modo "consulta" (dashboard): además dibuja el grafo de barrios y no guarda nada. #}
+<div class="envios" id="envios" data-modo="{{ modo }}">
+  <div class="panel envios__mapa-caja">
+    <form class="envios__buscar" id="envios-buscar" role="search">
+      <label class="solo-lectores" for="envios-q">Buscar una dirección</label>
+      <input type="search" id="envios-q" placeholder="Ej: Calle 10 # 43-20, El Poblado" maxlength="120" autocomplete="off">
+      <button type="submit" class="button secondary">Buscar</button>
+      <button type="button" class="button secondary" id="envios-ubicacion">📍 Mi ubicación</button>
+    </form>
+    <ul class="envios__resultados" id="envios-resultados" hidden></ul>
+    <div class="envios__mapa" id="envios-mapa" aria-label="Mapa de domicilios: toca un punto para marcar dónde entregamos"></div>
+    <p class="envios__ayuda">Toca el mapa para marcar el punto exacto de entrega. Puedes arrastrar el pin para ajustarlo.</p>
+  </div>
+
+  <div class="panel envios__panel">
+    <div id="envios-resultado" aria-live="polite">
+      <p class="envios__vacio">Busca tu dirección o toca el mapa: te decimos qué sede te atiende y en cuánto llega.</p>
+    </div>
+    {% if modo == "pedido" %}
+    <div class="field-group">
+      <label for="envios-direccion">Dirección exacta de entrega</label>
+      <input type="text" id="envios-direccion" name="direccion" form="order-form" maxlength="160"
+             placeholder="Calle, número, apto o casa" autocomplete="street-address">
+      <small class="envios__nota">Se llena sola con el punto del mapa; agrega apartamento, torre o indicaciones.</small>
+    </div>
+    <input type="hidden" name="lat" id="envios-lat" form="order-form">
+    <input type="hidden" name="lng" id="envios-lng" form="order-form">
+    {% endif %}
+    <h3 class="envios__titulo">Nuestras sedes</h3>
+    <ul class="envios__sedes" id="envios-sedes"></ul>
+    <p class="subtitle">Tu punto se asocia al barrio más cercano. Para cada sede abierta que te cubre calculamos con
+      Dijkstra la ruta más corta por el grafo de barrios, sumamos el último tramo hasta tu puerta y te atiende la que
+      llega antes.</p>
+  </div>
+</div>

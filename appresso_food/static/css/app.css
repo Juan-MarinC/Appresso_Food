@@ -612,26 +612,13 @@ table th {
 /* --- Mapa de domicilios ------------------------------------------------------- */
 .seccion-mapa { margin-top: 40px; }
 .seccion-mapa h2 { font-size: clamp(1.7rem, 3vw, 2.4rem); }
-.domicilios { display: grid; grid-template-columns: 1.6fr .9fr; gap: 20px; align-items: start; }
-.mapa-caja { padding: 12px; }
-.mapa { width: 100%; height: auto; display: block; }
-.mapa .arista { stroke: #D9CBB0; stroke-width: 3; stroke-linecap: round; }
-.mapa .arista.en-ruta { stroke: var(--accion); stroke-width: 7; }
-.mapa .km { font-size: 15px; fill: var(--muted); font-weight: 600; paint-order: stroke; stroke: var(--panel); stroke-width: 4px; }
-.mapa .nodo { cursor: pointer; }
-.mapa .nodo circle { fill: #fff; stroke: var(--marca); stroke-width: 3; transition: r .15s; }
-.mapa .nodo text { font-size: 19px; font-weight: 700; fill: var(--text); paint-order: stroke; stroke: var(--panel); stroke-width: 5px; stroke-linejoin: round; }
-.mapa .nodo.en-ruta circle { fill: var(--accion); stroke: var(--marca-oscura); }
-.mapa .nodo.destino circle { fill: var(--marca); r: 14; }
-.mapa .nodo.tienda { cursor: default; }
-.mapa .nodo.tienda circle { fill: var(--crema); stroke: var(--marca); stroke-width: 5; }
-.mapa .nodo:hover circle { stroke-width: 5; }
-.ruta-pasos { font-weight: 700; color: var(--marca); margin: 6px 0 14px; line-height: 1.7; }
 .dato-grande { display: flex; gap: 22px; margin-bottom: 14px; }
 .dato-grande strong { display: block; font-family: var(--fuente-display); font-size: 1.9rem; color: var(--marca); line-height: 1; }
 .dato-grande span { font-size: .85rem; color: var(--muted); font-weight: 600; }
 details.panel summary { cursor: pointer; }
-@media (max-width: 900px) { .domicilios { grid-template-columns: 1fr; } }
+
+/* Texto solo para lectores de pantalla (etiquetas que no se ven) */
+.solo-lectores { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Foco visible para navegación con teclado (WCAG 2.4.7) */
 :focus-visible {

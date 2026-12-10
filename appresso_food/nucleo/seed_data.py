@@ -84,6 +84,32 @@ EDGES = [
     ("Itagüí", "Envigado", 4.1),
 ]
 
+# Centro aproximado de cada barrio en el mapa real (lat, lng). Un punto marcado por el cliente se asocia al barrio
+# más cercano, que es el nodo del grafo donde termina Dijkstra.
+BARRIOS_COORD = {
+    "Laureles": (6.2452, -75.5968),
+    "El Poblado": (6.2100, -75.5700),
+    "Belén Castilla": (6.2306, -75.6040),
+    "Belén Rincón": (6.2197, -75.6177),
+    "Robledo": (6.2775, -75.5985),
+    "Envigado": (6.1716, -75.5874),
+    "Sabaneta": (6.1515, -75.6163),
+    "Centro": (6.2520, -75.5685),
+    "Buenos Aires": (6.2390, -75.5540),
+    "Itagüí": (6.1730, -75.6110),
+}
+
+# Sedes (ficticias, en puntos reales de la ciudad). "nodo" es su nodo en el grafo: desde ahí corre Dijkstra.
+# Una sede atiende si está abierta y el punto queda dentro de su radio; si cierra <= abre, cierra pasada la medianoche.
+SEDES = [
+    {"nombre": "Sede Laureles", "nodo": RESTAURANT_NODE, "lat": 6.2447, "lng": -75.5916, "radio_km": 5.0,
+     "abre": "08:00", "cierra": "23:00", "direccion": "Circular 1 con Cra. 70, Laureles"},
+    {"nombre": "Sede El Poblado", "nodo": "El Poblado", "lat": 6.2088, "lng": -75.5674, "radio_km": 5.0,
+     "abre": "10:00", "cierra": "02:00", "direccion": "Parque Lleras, El Poblado"},
+    {"nombre": "Sede Itagüí", "nodo": "Itagüí", "lat": 6.1719, "lng": -75.6114, "radio_km": 5.0,
+     "abre": "09:00", "cierra": "21:00", "direccion": "Parque principal de Itagüí"},
+]
+
 # Usuarios del equipo (ficticios) con su rol. Los roles válidos están en el CHECK de la tabla users.
 USERS = [
     ("Laura Gómez", "laura.admin@appresso.test", "admin"),

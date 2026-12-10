@@ -90,7 +90,7 @@ def _origin(host: str, forwarded: bool) -> str:
 # /logs es público (también por ngrok): la clave de pago y los tokens no se guardan, o cualquiera podría usarlos;
 # la cédula tampoco, porque es un dato personal. Se compara el nombre del campo sin mayúsculas, tildes ni signos
 # ("Cédula", "pedido-token" y "c%C3%A9dula" cuentan igual).
-_SENSIBLES = {"clave", "token", "pedidotoken", "cedula"}
+_SENSIBLES = {"clave", "token", "pedidotoken", "cedula", "direccion", "lat", "lng"}  # ubicación: dato personal
 # Respaldo para lo que no se puede leer como JSON o formulario (un cuerpo cortado, multipart): por nombre, sin
 # importar mayúsculas, y aunque el valor quede sin cerrar por el corte.
 _SECRETOS = r"clave|token|pedido_token|c[eé]dula"

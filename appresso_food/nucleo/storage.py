@@ -74,7 +74,12 @@ CREATE TABLE IF NOT EXISTS orders (
     created_at TEXT NOT NULL,
     para_llevar INTEGER NOT NULL DEFAULT 0,
     notas TEXT,
-    pay_key TEXT
+    pay_key TEXT,
+    sede TEXT,
+    lat REAL,
+    lng REAL,
+    direccion TEXT,
+    recoger_a TEXT
 );
 
 -- Pago de un pedido en la pasarela (antifraude): una transacción paga un solo pedido.
@@ -154,7 +159,8 @@ def init_db() -> None:
     conn.executescript(SCHEMA)
     # Bases creadas antes del kiosko: CREATE TABLE IF NOT EXISTS no agrega columnas nuevas.
     columnas = {col[1] for col in conn.execute("PRAGMA table_info(orders)")}
-    for nombre, tipo in (("para_llevar", "INTEGER NOT NULL DEFAULT 0"), ("notas", "TEXT"), ("pay_key", "TEXT")):
+    for nombre, tipo in (("para_llevar", "INTEGER NOT NULL DEFAULT 0"), ("notas", "TEXT"), ("pay_key", "TEXT"),
+                         ("sede", "TEXT"), ("lat", "REAL"), ("lng", "REAL"), ("direccion", "TEXT"), ("recoger_a", "TEXT")):
         if nombre not in columnas:
             conn.execute(f"ALTER TABLE orders ADD COLUMN {nombre} {tipo}")
     conn.commit()
@@ -356,8 +362,8 @@ def create_order(order: Order) -> int:
     cur.execute(
         """
         INSERT INTO orders (client, channel, neighborhood_id, status, served_by, distance_km, eta_minutes, route, created_at,
-                            para_llevar, notas, pay_key)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            para_llevar, notas, pay_key, sede, lat, lng, direccion, recoger_a)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             order.client,
@@ -372,6 +378,11 @@ def create_order(order: Order) -> int:
             int(order.para_llevar),
             order.notas,
             order.pay_key,
+            order.sede,
+            order.lat,
+            order.lng,
+            order.direccion,
+            order.recoger_a,
         ),
     )
     order_id = cur.lastrowid
@@ -420,7 +431,8 @@ def update_order_status(order_id: int, status: str) -> None:
 
 def _row_to_order(conn: sqlite3.Connection, row) -> Order:
     (order_id, client, channel, neighborhood_name, status, served_by,
-     distance_km, eta_minutes, route_json, created_at, para_llevar, notas, pay_key, paid_txn) = row
+     distance_km, eta_minutes, route_json, created_at, para_llevar, notas, pay_key, paid_txn,
+     sede, lat, lng, direccion, recoger_a) = row
     items_rows = conn.execute(
         """
         SELECT oi.product_id, p.name, oi.quantity, oi.unit_price
@@ -447,12 +459,18 @@ def _row_to_order(conn: sqlite3.Connection, row) -> Order:
         notas=notas,
         pay_key=pay_key,
         paid_txn=paid_txn,
+        sede=sede,
+        lat=lat,
+        lng=lng,
+        direccion=direccion,
+        recoger_a=recoger_a,
     )
 
 
 _ORDER_SELECT = """
     SELECT o.order_id, o.client, o.channel, n.name, o.status, o.served_by,
-           o.distance_km, o.eta_minutes, o.route, o.created_at, o.para_llevar, o.notas, o.pay_key, pay.id_txn
+           o.distance_km, o.eta_minutes, o.route, o.created_at, o.para_llevar, o.notas, o.pay_key, pay.id_txn,
+           o.sede, o.lat, o.lng, o.direccion, o.recoger_a
     FROM orders o
     LEFT JOIN neighborhoods n ON n.id = o.neighborhood_id
     LEFT JOIN order_payments pay ON pay.order_id = o.order_id

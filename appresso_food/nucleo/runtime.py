@@ -60,13 +60,20 @@ def init_runtime() -> None:
 
 
 def place_order(client: str, channel: str, neighborhood: Optional[str], items: List[OrderItem], served_by: Optional[str],
-                para_llevar: bool = False, notas: Optional[str] = None, descuento_pct: float = 0) -> OrderResult:
+                para_llevar: bool = False, notas: Optional[str] = None, descuento_pct: float = 0,
+                entrega: Optional[dict] = None, recogida: Optional[dict] = None) -> OrderResult:
+    """`entrega` es el domicilio marcado en el mapa (mapa.cotizar + lat, lng y dirección): trae ya la sede, el barrio y
+    la ruta de Dijkstra. Sin él, el domicilio sale del restaurante hacia `neighborhood` (como antes del mapa).
+    `recogida` ({sede, recoger_a}) es un pedido para recoger en una sede a cierta hora."""
     facturacion.calcular(items, descuento_pct)  # valida el descuento antes de crear nada (FacturaError)
     route = None
     distance_km = None
     eta_minutes = None
 
-    if channel == CHANNEL_DOMICILIO:
+    if channel == CHANNEL_DOMICILIO and entrega:
+        neighborhood, route, distance_km = entrega["barrio"], entrega["ruta"], entrega["distancia_km"]
+        eta_minutes = graph.eta_minutes(distance_km)
+    elif channel == CHANNEL_DOMICILIO:
         if not neighborhood or not graph.has_node(neighborhood):
             raise CoverageError(f"'{neighborhood}' está fuera de la zona de cobertura del domicilio.")
         result = graph.shortest_path(RESTAURANT_NODE, neighborhood)
@@ -92,6 +99,8 @@ def place_order(client: str, channel: str, neighborhood: Optional[str], items: L
         route=route,
         para_llevar=para_llevar and channel == CHANNEL_LOCAL,
         notas=notas,
+        **({k: entrega[k] for k in ("sede", "lat", "lng", "direccion")} if channel == CHANNEL_DOMICILIO and entrega else {}),
+        **(recogida if channel == CHANNEL_LOCAL and recogida else {}),
     )
     order.order_id = storage.create_order(order)
     factura = facturacion.emitir_factura(order.order_id, items, descuento_pct, served_by)

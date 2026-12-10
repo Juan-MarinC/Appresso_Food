@@ -3,6 +3,12 @@
 
 {% block titulo %}Dashboard - Appresso Food{% endblock %}
 
+{% block estilos %}
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+  <link rel="stylesheet" href="/static/css/envios.css?v=2">
+{% endblock %}
+
 {% block hero %}
 <section class="pagina-cabeza">
   <div class="pagina-cabeza__fila">
@@ -70,8 +76,8 @@
 
     <section class="seccion-mapa">
     <p class="eyebrow">Zona de cobertura</p>
-    <h2>Grafo de barrios</h2>
-    {% include "_mapa.html" %}
+    <h2>Sedes y grafo de barrios</h2>
+    {% with modo = "consulta" %}{% include "_envios.html" %}{% endwith %}
 </section>
 
 <details class="panel" style="margin-top: 18px;">
@@ -90,5 +96,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/mapa.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+<script src="/static/js/envios.js?v=5"></script>
 {% endblock %}

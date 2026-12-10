@@ -32,7 +32,7 @@
             <div class="queue-list">
                 {% for order in pending_orders %}
                 <div class="queue-item">
-                    <span><span class="position">#{{ loop.index }}</span>Pedido {{ order.order_id }} &middot; {{ order.client }} &middot; {{ order.channel }}{% if order.para_llevar %} &middot; <strong>para llevar</strong>{% endif %}{% if order.notas %} &middot; <strong>{{ order.notas }}</strong>{% endif %}</span>
+                    <span><span class="position">#{{ loop.index }}</span>Pedido {{ order.order_id }} &middot; {{ order.client }} &middot; {{ order.channel }}{% if order.para_llevar %} &middot; <strong>para llevar</strong>{% endif %}{% if order.notas %} &middot; <strong>{{ order.notas }}</strong>{% endif %}{% if order.recoger_a %} &middot; recoge en <strong>{{ order.sede }}</strong> a las {{ order.recoger_a[11:16] }}{% endif %}</span>
                     <strong>{{ order.total|pesos }} &middot; {{ 'Pagado' if order.paid_txn else 'Sin pagar' }}</strong>
                 </div>
                 {% else %}
@@ -51,7 +51,11 @@
             <div class="dispatch-list">
                 {% for entry in dispatch_list %}
                 <div class="dispatch-item">
-                    <span><span class="position">#{{ loop.index }}</span>Pedido {{ entry.order_id }} &middot; {{ entry.client }} &middot; {{ entry.neighborhood }}</span>
+                    {% set pedido = domicilios.get(entry.order_id) %}
+                    <span><span class="position">#{{ loop.index }}</span>Pedido {{ entry.order_id }} &middot; {{ entry.client }} &middot; {{ entry.neighborhood }}
+                        {%- if pedido and pedido.sede %} &middot; sale de <strong>{{ pedido.sede }}</strong>{% endif %}
+                        {#- La dirección exacta solo en el equipo del local (token): por la URL pública es un dato personal. #}
+                        {%- if token and pedido and pedido.direccion %}<br><small>{{ pedido.direccion }}</small>{% endif %}</span>
                     <strong>{{ "%.1f"|format(entry.distance_km) }} km</strong>
                 </div>
                 {% else %}

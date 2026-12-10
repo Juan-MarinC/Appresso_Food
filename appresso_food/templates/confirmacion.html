@@ -34,8 +34,15 @@
         {% endif %}
         <p class="subtitle">
             Recibimos tu pedido
-            <strong>{{ 'a domicilio' if order.channel == 'domicilio' else 'para llevar' if order.para_llevar else 'para comer aquí' }}</strong>.
+            <strong>{{ 'a domicilio' if order.channel == 'domicilio' else 'para recoger' if order.recoger_a else 'para llevar' if order.para_llevar else 'para comer aquí' }}</strong>.
         </p>
+        {% if order.recoger_a %}
+        <div class="route-info" id="recoger">
+            <h3>Recógelo en {{ order.sede }}</h3>
+            <p>Pasa a las <strong>{{ order.recoger_a[11:16] }}</strong>{% if sede_info %} · {{ sede_info.direccion }} (abierta de {{ sede_info.abre }} a {{ sede_info.cierra }}){% endif %}.</p>
+            <p>Muestra tu turno <strong>#{{ order.order_id }}</strong> en el mostrador.</p>
+        </div>
+        {% endif %}
         {% if order.notas %}<p class="subtitle" id="notas-cocina">Para cocina: <strong>{{ order.notas }}</strong></p>{% endif %}
         {% set a_pagar = factura.total if factura else order.total %}
         {% if order.paid_txn %}
@@ -69,8 +76,16 @@
         {% if order.channel == 'domicilio' %}
         <div class="route-info">
             <h3>Ruta de entrega</h3>
-            <p class="route-path">{{ order.route | join(' &rarr; ') | safe }}</p>
+            {% if order.sede %}
+            <p>Te atiende <strong>{{ order.sede }}</strong> · entrega en <strong>{{ order.direccion }}</strong></p>
+            <p class="route-path">{{ order.route | join(' → ') }} → tu dirección</p>
+            {% set camino = order.eta_minutes|round|int %}
+            <p>Distancia: <strong>{{ "%.1f"|format(order.distance_km) }} km</strong> &middot; Llega en
+               <strong>~{{ preparacion_min + camino }} min</strong> ({{ preparacion_min }} de preparación + {{ camino }} en camino)</p>
+            {% else %}
+            <p class="route-path">{{ order.route | join(' → ') }}</p>
             <p>Distancia: <strong>{{ "%.1f"|format(order.distance_km) }} km</strong> &middot; Tiempo estimado: <strong>{{ "%.0f"|format(order.eta_minutes) }} min</strong></p>
+            {% endif %}
         </div>
         {% endif %}
 

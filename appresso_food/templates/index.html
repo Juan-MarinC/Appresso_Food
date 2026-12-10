@@ -3,13 +3,19 @@
 
 {% block titulo %}Appresso Food{% endblock %}
 
+{% block estilos %}
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+  <link rel="stylesheet" href="/static/css/envios.css?v=2">
+{% endblock %}
+
 {% block hero %}
 <section class="hero">
   <div class="hero__fila">
     <div class="hero__texto">
       <p class="eyebrow">Comida rápida &middot; local &amp; domicilios</p>
       <h1>Hecho al momento, caliente y a tu puerta</h1>
-      <p class="lead">Hamburguesas, perros, alitas, pizza y malteadas. Pide en el mostrador o a domicilio: calculamos la ruta más corta hasta tu barrio.</p>
+      <p class="lead">Hamburguesas, perros, alitas, pizza y malteadas. Pide y pasa por él a la sede que quieras, o te lo llevamos desde la sede que llegue más rápido.</p>
       <div class="hero__acciones">
         <a class="boton" href="#pedido">Hacer mi pedido</a>
         <a class="boton boton--contorno" href="#domicilios">Ver cobertura</a>
@@ -27,30 +33,52 @@
     <div class="error-banner">{{ error }}</div>
     {% endif %}
 
+    <!-- Paso 1: cómo se entrega. Los campos van al formulario del pedido con form="order-form". -->
+    <section class="panel modos" aria-labelledby="modos-titulo">
+        <p class="eyebrow">Paso 1</p>
+        <h2 class="titulo-pedido" id="modos-titulo">¿Cómo quieres tu pedido?</h2>
+        <fieldset class="canal">
+            <legend class="solo-lectores">Recoger en una sede o domicilio</legend>
+            <div class="channel-toggle">
+                <label><input type="radio" name="channel" value="local" form="order-form" checked /><span class="canal__icono" aria-hidden="true">🏪</span><span><strong>Recoger en una sede</strong><small>Pide ahora y pasa por él cuando quieras</small></span></label>
+                <label><input type="radio" name="channel" value="domicilio" form="order-form" /><span class="canal__icono" aria-hidden="true">🛵</span><span><strong>Domicilio</strong><small>Te lo llevamos desde la sede que llegue más rápido</small></span></label>
+            </div>
+        </fieldset>
+
+        <div class="modo-panel" id="panel-recoger">
+            <input type="hidden" name="recoger" value="1" form="order-form" />
+            <fieldset class="sedes-recoger">
+                <legend>¿En qué sede lo recoges?</legend>
+                {% set primera = (sedes_recogida|selectattr("abierta")|first) or (sedes_recogida|selectattr("horas")|first) %}
+                {% for s in sedes_recogida %}
+                <label class="sede-card{% if not s.horas %} sede-card--cerrada{% endif %}">
+                    <input type="radio" name="sede" value="{{ s.nombre }}" form="order-form" data-pronto="{{ s.pronto }}"
+                           data-horas='{{ s.horas|tojson }}' {% if primera and s.nombre == primera.nombre %}checked{% endif %} {% if not s.horas %}disabled{% endif %} />
+                    <span class="sede-card__nombre"><span aria-hidden="true">🍔</span> {{ s.nombre }}</span>
+                    <span class="sede-card__dir">{{ s.direccion }}</span>
+                    <span class="sede-card__estado">{% if s.abierta %}Abierta · lista hacia las {{ s.pronto }}{% elif s.horas %}Abre a las {{ s.abre_a }}{% else %}Cerrada por ahora{% endif %}</span>
+                    <small>Horario {{ s.horario }}</small>
+                </label>
+                {% endfor %}
+            </fieldset>
+            <div class="field-group recoger-hora">
+                <label for="recoger-a">¿A qué hora pasas?</label>
+                <select id="recoger-a" name="recoger_a" form="order-form"></select>
+            </div>
+        </div>
+
+        <div class="modo-panel" id="domicilios" hidden>
+            {% with modo = "pedido" %}{% include "_envios.html" %}{% endwith %}
+        </div>
+    </section>
+
     <div class="grid">
         <div class="panel">
-            <p class="eyebrow">Nuevo pedido</p>
+            <p class="eyebrow">Paso 2</p>
             <h2 class="titulo-pedido">¿Qué se le antoja hoy?</h2>
 
             <form method="post" action="/pedidos" id="order-form">
                 <input type="hidden" name="pedido_token" value="{{ pedido_token }}" />
-                <fieldset class="canal">
-                    <legend>¿Cómo lo quieres?</legend>
-                    <div class="channel-toggle">
-                        <label><input type="radio" name="channel" value="local" checked onchange="toggleNeighborhood()" /><span class="canal__icono" aria-hidden="true">🏪</span><span><strong>En el local</strong><small>Lo recoges en el mostrador</small></span></label>
-                        <label><input type="radio" name="channel" value="domicilio" onchange="toggleNeighborhood()" /><span class="canal__icono" aria-hidden="true">🛵</span><span><strong>Domicilio</strong><small>Te lo llevamos por la ruta más corta</small></span></label>
-                    </div>
-                </fieldset>
-
-                <div class="field-group" id="neighborhood-field" style="display:none;">
-                    <label for="neighborhood">Barrio de entrega</label>
-                    <select name="neighborhood" id="neighborhood">
-                        {% for n in neighborhoods %}
-                        <option value="{{ n }}">{{ n }}</option>
-                        {% endfor %}
-                    </select>
-                </div>
-
                 <div class="field-group">
                     <label for="client">Tu nombre</label>
                     <input type="text" id="client" name="client" placeholder="Ej: Belén Castilla" required />
@@ -111,6 +139,8 @@
                 <p class="resumen__vacio" id="resumen-vacio">Aún no has agregado productos.</p>
                 <ul class="resumen__lista" id="resumen-lista"></ul>
                 <div class="resumen__total"><span>Subtotal</span><strong id="resumen-total" aria-live="polite">$0</strong></div>
+                <p class="resumen__entrega" id="recoger-texto" aria-live="polite"></p>
+                <p class="resumen__entrega" id="entrega-texto" aria-live="polite" hidden>Marca tu dirección en el mapa del paso 1.</p>
                 <button type="submit" form="order-form" class="primary-btn" id="resumen-enviar">Confirmar pedido</button>
             </section>
             <h2 class="seccion-titulo">Lo más pedido</h2>
@@ -125,12 +155,6 @@
         </div>
     </div>
 
-    <section class="seccion-mapa" id="domicilios">
-        <p class="eyebrow">Domicilios</p>
-        <h2>Salimos por la ruta más corta</h2>
-        {% include "_mapa.html" %}
-    </section>
-
     <div class="barra-pedido" id="barra-pedido" hidden>
         <span id="barra-pedido-texto"></span>
         <button type="submit" form="order-form">Confirmar</button>
@@ -138,12 +162,9 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="/static/js/mapa.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+<script src="/static/js/envios.js?v=5"></script>
+<script src="/static/js/modo-pedido.js?v=1"></script>
 <script src="/static/js/pedido.js"></script>
-<script>
-        function toggleNeighborhood() {
-            const domicilio = document.querySelector('input[name="channel"][value="domicilio"]').checked;
-            document.getElementById('neighborhood-field').style.display = domicilio ? 'grid' : 'none';
-        }
-    </script>
 {% endblock %}

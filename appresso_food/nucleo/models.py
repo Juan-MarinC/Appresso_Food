@@ -64,6 +64,12 @@ class Order:
     # Clave que solo recibe quien ve la confirmación: sin ella nadie puede marcar el pedido como pagado.
     pay_key: Optional[str] = field(default_factory=lambda: secrets.token_urlsafe(16))
     paid_txn: Optional[str] = None  # idTxn de la pasarela con que se pagó
+    # Domicilio marcado en el mapa: sede que lo atiende, punto exacto y dirección escrita por el cliente.
+    sede: Optional[str] = None
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+    direccion: Optional[str] = None
+    recoger_a: Optional[str] = None  # recoger en sede: hora en que el cliente pasa (ISO, "2026-12-10T13:45")
 
     def clave_valida(self, clave: str) -> bool:
         """¿Es la clave de la confirmación? Comparación en tiempo constante (no revela cuántos caracteres acertó)."""
