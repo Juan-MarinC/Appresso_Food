@@ -48,6 +48,7 @@ class _ConBaseTemporal(unittest.TestCase):
         app.include_router(auth.router)
         self.client = TestClient(app)
         auth._fallos.clear()  # los intentos fallidos de una prueba no bloquean a la siguiente
+        auth._redes_conocidas.clear()
 
     def entrar(self, rol: str = "admin") -> None:
         iniciar_sesion(self.client, rol)
