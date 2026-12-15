@@ -63,6 +63,27 @@ class LoginTest(_ConBaseTemporal):
         self.assertEqual(bloqueado.status_code, 429)
         self.assertIn("15 minutos", bloqueado.text)
 
+    def test_un_extrano_no_deja_por_fuera_al_equipo(self):
+        async def desde_otra_ip(scope, receive, send):
+            await self.client.app({**scope, "client": ("203.0.113.9", 50000)}, receive, send)
+        extrano = TestClient(desde_otra_ip)
+
+        def probar(cliente, email, contrasena=CONTRASENA_PRUEBA):
+            return cliente.post("/admin/login", data={"email": email, "contrasena": contrasena}, follow_redirects=False).status_code
+        correo = "cocina.prueba@appresso.test"
+        for _ in range(auth.MAX_INTENTOS):
+            self.assertEqual(probar(extrano, correo, "equivocada-1"), 401)
+        self.assertEqual(probar(extrano, correo.upper()), 429)  # el extraño queda bloqueado, también con mayúsculas
+        self.assertEqual(probar(self.client, correo), 303)  # el empleado entra desde su equipo
+        for _ in range(auth.MAX_INTENTOS):
+            probar(self.client, correo, "se-le-olvido-1")
+        self.assertEqual(probar(self.client, correo), 429)
+        self.entrar("cajero")  # alguien del local olvidó su clave: los demás, en el mismo wifi, siguen entrando
+        for n in range(auth.MAX_INTENTOS_IP):
+            probar(extrano, f"nadie{n}@appresso.test", "equivocada-1")
+        self.assertEqual(probar(extrano, "cajero.prueba@appresso.test"), 429)  # probar muchos correos también se corta
+        self.assertEqual(probar(self.client, "cajero.prueba@appresso.test"), 303)
+
     def test_inactivo_o_sin_contrasena_no_entra(self):
         fila = storage.user_for_login("cocina.prueba@appresso.test")
         storage.update_user(fila[0], fila[1], fila[2], fila[3], False)

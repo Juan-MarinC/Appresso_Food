@@ -291,7 +291,7 @@ requirements.txt
 | Qué ve | Pedir (recoger en sede o domicilio), kiosko con gestos, turnos, seguimiento y pago de su pedido con el enlace privado | Según el rol: **cocina** y **domicilios** → Cocina; **caja** → Cocina, Facturas y descuentos; **administrador** → todo, incluidas las herramientas (pasarela, antifraude, logs, IA, laboratorio, red de gestos, proyecto) |
 
 - Contraseñas cifradas con scrypt; la cookie de sesión es `HttpOnly` y `SameSite=Lax`, y la base solo guarda su hash.
-  Cinco intentos fallidos en 15 minutos bloquean esa IP o ese correo. La contraseña y la dirección no quedan en `/logs`.
+  Cinco intentos fallidos en 15 minutos bloquean ese correo desde esa IP (y 20, esa IP para todos los correos). La contraseña y la dirección no quedan en `/logs`.
 - La API de la pasarela que usa el bot del profesor (`/api/transactions`, `/api/productos`, `/api/logs/http`, ...) sigue
   pública. Los productos creados sin sesión no se venden en la tienda (si el administrador los guarda con PUT o PATCH,
   pasan al menú), y sin sesión `/api/logs/http` solo muestra las peticiones de la pasarela; las APIs con datos del negocio (facturas, pagos, usuarios, calidad, integridad, IA) piden sesión.

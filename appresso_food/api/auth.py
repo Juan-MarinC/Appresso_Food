@@ -4,7 +4,8 @@
 - La contraseña se guarda cifrada con scrypt (sal al azar por usuario); nunca en texto ni en /logs.
 - Al entrar, la cookie lleva un token al azar (HttpOnly, SameSite=Lax) y la base solo guarda su SHA-256.
 - Cada página o API del equipo declara su sección con `requiere("cocina")`; el rol decide si la ve.
-- Tras 5 intentos fallidos desde una IP o contra un correo se bloquea 15 minutos.
+- Tras 5 intentos fallidos contra un correo desde una misma IP, esa IP no puede probar ese correo en 15 minutos. El
+  dueño del correo sí entra desde otra parte: si no, cualquiera que lo conozca podría dejarlo por fuera.
 """
 
 import hashlib
@@ -29,7 +30,8 @@ router = APIRouter()
 COOKIE = "appresso_sesion"
 DURACION = timedelta(hours=12)
 MIN_CONTRASENA = 10
-MAX_INTENTOS, VENTANA_INTENTOS = 5, 15 * 60  # 5 fallos en 15 minutos
+MAX_INTENTOS, VENTANA_INTENTOS = 5, 15 * 60  # 5 fallos en 15 minutos por IP y correo
+MAX_INTENTOS_IP = 20  # por IP entre todos los correos: en el local todos salen por el mismo wifi
 ROLES_EQUIPO = ("admin", "cajero", "cocina", "repartidor")
 
 # Secciones de la versión administrador: (clave, título, ruta, descripción). "herramientas" agrupa lo técnico/académico.
@@ -55,7 +57,7 @@ PERMISOS = {
 }
 NOMBRE_ROL = {"admin": "Administrador", "cajero": "Caja", "cocina": "Cocina", "repartidor": "Domicilios"}
 
-_fallos = defaultdict(deque)  # "ip:..." o "correo:..." -> momentos de los intentos fallidos
+_fallos = defaultdict(deque)  # (ip, correo) o (ip, None) -> momentos de los intentos fallidos
 _SIN_BUSCAR = object()  # request.state.usuario puede ser None (sin sesión): esto marca "aún no se buscó"
 
 
@@ -131,15 +133,21 @@ def requiere(seccion: str):
 
 
 # --- Límite de intentos --------------------------------------------------------------------------------------------
-def _bloqueado(*claves) -> bool:
+def _bloqueado(ip: str, email: str) -> bool:
+    desde = time.monotonic() - VENTANA_INTENTOS
+    recientes = lambda clave: sum(t > desde for t in _fallos.get(clave, ()))
+    return recientes((ip, email)) >= MAX_INTENTOS or recientes((ip, None)) >= MAX_INTENTOS_IP
+
+
+def _anotar_fallo(ip: str, email: str) -> None:
     ahora = time.monotonic()
-    for clave in claves:
-        fallos = _fallos[clave]
-        while fallos and ahora - fallos[0] > VENTANA_INTENTOS:
-            fallos.popleft()
-        if len(fallos) >= MAX_INTENTOS:
-            return True
-    return False
+    if len(_fallos) > 5000:  # no acumular en memoria lo que ya venció
+        for clave in [c for c, t in _fallos.items() if ahora - t[-1] > VENTANA_INTENTOS]:
+            del _fallos[clave]
+    for clave, maximo in (((ip, email), MAX_INTENTOS), ((ip, None), MAX_INTENTOS_IP)):
+        _fallos[clave].append(ahora)
+        while len(_fallos[clave]) > maximo:  # con los últimos alcanza para decidir
+            _fallos[clave].popleft()
 
 
 def _destino_seguro(siguiente: str) -> str:
@@ -164,23 +172,20 @@ async def pagina_login(request: Request, siguiente: str = "/admin"):
 async def entrar(request: Request, email: str = Form(""), contrasena: str = Form(""), siguiente: str = Form("/admin")):
     email = email.strip()[:120]
     ip = request.client.host if request.client else "?"
-    claves = (f"ip:{ip}", f"correo:{email.lower()}")
 
     def error(mensaje: str, estado: int):
         return templates.TemplateResponse("admin_login.html", {"request": request, "siguiente": _destino_seguro(siguiente),
                                                                "error": mensaje, "email": email}, status_code=estado)
 
-    if _bloqueado(*claves):
+    if _bloqueado(ip, email.lower()):
         return error("Demasiados intentos fallidos. Espere 15 minutos e intente de nuevo.", 429)
     fila = storage.user_for_login(email) if email else None
     # Se verifica aunque el correo no exista (con un hash de relleno) para que el tiempo no delate qué correos existen.
     valida = verificar(contrasena[:200], fila[5] if fila and fila[5] else _RELLENO)
     if not (fila and fila[5] and valida and fila[4] and fila[3] in ROLES_EQUIPO):
-        for clave in claves:
-            _fallos[clave].append(time.monotonic())
+        _anotar_fallo(ip, email.lower())
         return error("Correo o contraseña incorrectos.", 401)
-    for clave in claves:
-        _fallos.pop(clave, None)
+    _fallos.pop((ip, email.lower()), None)
     token = secrets.token_urlsafe(32)
     storage.create_session(_hash(token), fila[0], (datetime.now() + DURACION).isoformat(timespec="seconds"))
     respuesta = RedirectResponse(_destino_seguro(siguiente), status_code=303)
