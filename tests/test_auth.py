@@ -84,6 +84,25 @@ class LoginTest(_ConBaseTemporal):
         self.assertEqual(probar(extrano, "cajero.prueba@appresso.test"), 429)  # probar muchos correos también se corta
         self.assertEqual(probar(self.client, "cajero.prueba@appresso.test"), 303)
 
+    def test_un_ataque_repartido_entre_muchas_ip_tambien_se_corta(self):
+        ip = {"actual": ""}
+
+        async def desde_la_ip(scope, receive, send):
+            await self.client.app({**scope, "client": (ip["actual"], 50000)}, receive, send)
+        red = TestClient(desde_la_ip)
+        correo = "cocina.prueba@appresso.test"
+
+        def probar(direccion, contrasena="equivocada-1"):
+            ip["actual"] = direccion
+            return red.post("/admin/login", data={"email": correo, "contrasena": contrasena}, follow_redirects=False).status_code
+        # Una dirección IPv6 nueva por intento, todas de la misma conexión (/64): cuentan como una.
+        self.assertEqual([probar(f"2001:db8:1:2::{n:x}") for n in range(1, 8)], [401] * auth.MAX_INTENTOS + [429] * 2)
+        # Muchas conexiones distintas: se corta al llegar al tope del correo.
+        estados = [probar(f"198.51.100.{n}") for n in range(1, auth.MAX_INTENTOS_CORREO + 1)]
+        self.assertEqual(estados.count(401), auth.MAX_INTENTOS_CORREO - auth.MAX_INTENTOS)
+        self.assertEqual(probar("203.0.113.50", CONTRASENA_PRUEBA), 429)
+        self.assertEqual(self._login().status_code, 303)  # el empleado entra desde donde siempre (setUp ya entró allí)
+
     def test_inactivo_o_sin_contrasena_no_entra(self):
         fila = storage.user_for_login("cocina.prueba@appresso.test")
         storage.update_user(fila[0], fila[1], fila[2], fila[3], False)
