@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% set pagina = "pedir" %}
+
+{% block titulo %}Pagar tu pedido - Appresso Food{% endblock %}
+
+{% block contenido %}
+{% set seguir = '/pedidos/' ~ order.order_id ~ '?clave=' ~ clave %}
+<div class="pago">
+  <section class="panel pago__form" aria-labelledby="pago-titulo">
+    <p class="eyebrow">Pedido #{{ order.order_id }}</p>
+    <h1 id="pago-titulo">{% if pagado_ahora %}¡Pago aprobado!{% elif order.paid_txn %}Este pedido ya está pagado{% elif order.status == 'Cancelado' %}Este pedido se canceló{% elif pendiente %}Confirmando tu pago…{% else %}Pagar tu pedido{% endif %}</h1>
+
+    {% if pagado_ahora or order.paid_txn %}
+    <div class="pago__resultado pago__resultado--ok" role="status">
+      <p><strong>Listo, {{ order.client }}.</strong> Recibimos tu pago de {{ a_pagar|pesos }}.</p>
+      <p>Referencia: <strong>{{ order.paid_txn }}</strong></p>
+    </div>
+    <a class="primary-btn pago__boton" href="{{ seguir }}">Ver mi pedido</a>
+
+    {% elif order.status == 'Cancelado' %}
+    <div class="pago__resultado pago__resultado--revision" role="status">
+      <p><strong>No se pagó a tiempo, así que lo cancelamos.</strong> Puedes hacer un pedido nuevo cuando quieras.</p>
+    </div>
+    <a class="primary-btn pago__boton" href="/">Hacer un pedido nuevo</a>
+
+    {% elif pendiente %}
+    <div class="pago__resultado pago__resultado--revision" role="status">
+      <p><strong>Wompi está confirmando tu pago.</strong> Si pagaste con Nequi, apruébalo en la notificación de tu app.</p>
+      <p>Esta página se actualiza sola.</p>
+    </div>
+    <a class="enlace" href="{{ seguir }}">Ver mi pedido</a>
+    <script>setTimeout(() => location.reload(), 4000);</script>
+
+    {% elif revision %}
+    <div class="pago__resultado pago__resultado--revision" role="status">
+      <p><strong>Tu pago quedó en revisión.</strong> Por seguridad lo revisa nuestro equipo antes de aprobarlo; tu pedido sigue en preparación.</p>
+    </div>
+    <a class="primary-btn pago__boton" href="{{ seguir }}">Ver mi pedido</a>
+
+    {% elif wompi %}
+    {# Pago real: el cliente paga en la página segura de Wompi; Appresso nunca ve su Nequi ni su tarjeta. #}
+    {% if error %}<div class="error-banner" role="alert">{{ error }}</div>{% endif %}
+    <p>Te llevamos a la página segura de <strong>Wompi</strong> (Bancolombia). Allí eliges cómo pagar:</p>
+    <ul class="pago__medios" aria-label="Medios de pago">
+      <li>Nequi</li><li>Tarjeta débito o crédito</li><li>PSE</li><li>Botón Bancolombia</li><li>Daviplata</li>
+    </ul>
+    <p class="subtitle">Con Nequi escribes tu número y apruebas el pago en la notificación de tu app. Al terminar vuelves aquí y confirmamos el pago con Wompi.</p>
+    <form method="post" action="/pagar/{{ order.order_id }}/wompi">
+      <input type="hidden" name="clave" value="{{ clave }}">
+      <button type="submit" class="primary-btn pago__boton">Pagar {{ a_pagar|pesos }} con Wompi</button>
+    </form>
+    {% if wompi_entorno == 'sandbox' %}
+    <p class="subtitle pago__nota">Modo de pruebas de Wompi: no se cobra dinero real. Nequi 3991111111 aprueba y 3992222222 rechaza;
+      la tarjeta 4242 4242 4242 4242 aprueba (cualquier fecha futura y CVC).</p>
+    {% endif %}
+
+    {% else %}
+    {# Sin llaves de Wompi (desarrollo y pruebas): pago simulado que pasa por la pasarela antifraude del proyecto. No pide
+       datos personales porque esa pasarela es pública. #}
+    {% if error %}<div class="error-banner" role="alert">{{ error }}</div>{% endif %}
+    <form method="post" action="/pagar/{{ order.order_id }}" class="pago__campos" data-validar>
+      <input type="hidden" name="clave" value="{{ clave }}">
+      <fieldset class="pago__metodos">
+        <legend>¿Cómo vas a pagar?</legend>
+        {% for metodo in metodos %}
+        <label class="pago__metodo">
+          <input type="radio" name="metodo" value="{{ metodo }}" required {% if loop.first %}checked{% endif %}
+                 data-mensaje="Elige cómo vas a pagar.">
+          <span>{{ metodo }}</span>
+        </label>
+        {% endfor %}
+      </fieldset>
+      <button type="submit" class="primary-btn pago__boton">Pagar {{ a_pagar|pesos }}</button>
+      <p class="subtitle pago__nota">Pago simulado: los pagos en línea con Wompi aún no están configurados. No se cobra dinero real.</p>
+    </form>
+    {% endif %}
+  </section>
+
+  <aside class="panel pago__resumen" aria-labelledby="resumen-pago">
+    <h2 id="resumen-pago" class="seccion-titulo">Tu pedido</h2>
+    <ul class="pago__items">
+      {% for item in order.items %}<li><span>{{ item.quantity }} × {{ item.product_name }}</span><span>{{ item.subtotal|pesos }}</span></li>{% endfor %}
+    </ul>
+    <p class="pago__total"><span>Total</span><strong>{{ a_pagar|pesos }}</strong></p>
+    <p class="subtitle">{% if order.channel == 'domicilio' %}A domicilio{% if order.sede %} desde {{ order.sede }}{% endif %}{% elif order.recoger_a %}Recoges en {{ order.sede }} a las {{ order.recoger_a[11:16] }}{% else %}En el local{% endif %}</p>
+    <a class="enlace" href="{{ seguir }}">Volver a mi pedido</a>
+  </aside>
+</div>
+{% endblock %}

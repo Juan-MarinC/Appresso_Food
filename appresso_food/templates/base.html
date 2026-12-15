@@ -8,51 +8,55 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;600;700;800&display=swap">
-  <link rel="stylesheet" href="/static/css/app.css?v=5">
+  <link rel="stylesheet" href="/static/css/app.css?v=11">
   <link rel="stylesheet" href="/static/css/estilo2.css">
   <link rel="stylesheet" href="/static/css/estilo3.css">
   {% block estilos %}{% endblock %}
 </head>
 <body>
-  {% set menu = [
-    ('pedir', '/', 'Pedir'),
-    ('gestos', '/gestos', 'Gestos'),
-  ] %}
-  {# Páginas internas (personal y parte técnica): van plegadas para no saturar a quien compra. #}
-  {% set equipo = [
-    ('panel', '/panel', 'Panel'),
-    ('ia', '/ia', 'IA'),
-    ('turnos', '/turnos', 'Turnos'),
-    ('cocina', '/cocina', 'Cocina'),
-    ('dashboard', '/dashboard', 'Dashboard'),
-    ('facturas', '/facturas', 'Facturas'),
-    ('administracion', '/administracion', 'Administración'),
-    ('transacciones', '/transacciones', 'Transacciones'),
-    ('antifraude', '/antifraude', 'Antifraude'),
-    ('laboratorio', '/laboratorio', 'Laboratorio'),
-    ('logs', '/logs', 'Logs'),
-    ('proyecto', '/proyecto', 'Proyecto final'),
-  ] %}
+  {# Dos versiones de la app: la tienda (cliente) y la del equipo (admin, caja, cocina, domicilios; ver api/auth.py). #}
+  {% set u = usuario_equipo(request) %}
+  {% set es_admin = area == "admin" or pagina in ("cocina", "facturas", "panel", "dashboard", "administracion", "transacciones",
+                                                  "antifraude", "logs", "ia", "laboratorio") or subpagina in ("entrenar", "ml5", "proyecto") %}
+  {% set menu = [('pedir', '/', 'Pedir'), ('gestos', '/gestos', 'Pedir con gestos'), ('turnos', '/turnos', 'Turnos')] %}
+  {% set cortos = {'/cocina': 'Cocina', '/facturas': 'Facturas', '/panel': 'Panel', '/dashboard': 'Dashboard', '/administracion': 'Administración'} %}
   <a class="saltar" href="#contenido">Saltar al contenido</a>
-  <header class="barra">
+  <header class="barra{% if es_admin %} barra--admin{% endif %}">
     <div class="barra__fila">
-      <a class="marca" href="/" aria-label="Appresso Food, ir al inicio">
+      <a class="marca" href="{{ '/admin' if es_admin else '/' }}" aria-label="Appresso Food, ir al inicio">
         <strong>Appresso <span>Food</span></strong>
-        <small>Comida rápida · local y domicilios</small>
+        <small>{% if es_admin %}Equipo{% if u %} · {{ u.rol_nombre }}{% endif %}{% else %}Comida rápida · recoger y domicilios{% endif %}</small>
       </a>
       <button class="menu-movil" id="menu-movil" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menú">&#9776;</button>
       <nav class="nav" id="nav" aria-label="Principal">
-        {% for clave, ruta, texto in menu %}
-        <a href="{{ ruta }}" {% if clave == pagina %}aria-current="page"{% endif %}>{{ texto }}</a>
+        {% if es_admin and u %}
+        {% set ruta_actual = request.url.path %}
+        <a href="/admin" {% if ruta_actual == '/admin' %}aria-current="page"{% endif %}>Inicio</a>
+        {% set secciones = secciones_equipo(request) %}
+        {% for clave, titulo, ruta, _ in secciones if clave != 'herramientas' %}
+        <a href="{{ ruta }}" {% if ruta == ruta_actual %}aria-current="page"{% endif %}>{{ cortos.get(ruta, titulo) }}</a>
         {% endfor %}
+        {% set herramientas = secciones|selectattr(0, 'equalto', 'herramientas')|list %}
+        {% if herramientas %}
         <details class="nav__equipo">
-          <summary {% if pagina in equipo|map('first')|list %}class="activo"{% endif %}>Equipo</summary>
+          <summary {% if herramientas|selectattr(2, 'equalto', ruta_actual)|list %}class="activo"{% endif %}>Herramientas</summary>
           <div>
-            {% for clave, ruta, texto in equipo %}
-            <a href="{{ ruta }}" {% if clave == pagina %}aria-current="page"{% endif %}>{{ texto }}</a>
+            {% for clave, titulo, ruta, _ in herramientas %}
+            <a href="{{ ruta }}" {% if ruta == ruta_actual %}aria-current="page"{% endif %}>{{ titulo }}</a>
             {% endfor %}
           </div>
         </details>
+        {% endif %}
+        <a href="/">Ver tienda</a>
+        <form method="post" action="/admin/salir" class="nav__salir"><button type="submit">Salir</button></form>
+        {% elif es_admin %}
+        <a href="/">Volver a la tienda</a>
+        {% else %}
+        {% for clave, ruta, texto in menu %}
+        <a href="{{ ruta }}" {% if clave == pagina %}aria-current="page"{% endif %}>{{ texto }}</a>
+        {% endfor %}
+        {% if u %}<a href="/admin">Panel del equipo</a>{% endif %}
+        {% endif %}
       </nav>
     </div>
   </header>
@@ -66,8 +70,8 @@
   <footer class="pie">
     <div class="pie__fila">
       <strong>Appresso Food</strong>
-      <span>Proyecto académico de Programación Avanzada · pagos simulados, no se cobra dinero real.</span>
-      <small>Fotos de comida: fotógrafos de <a href="https://unsplash.com" rel="noopener">Unsplash</a>. · <a href="/privacidad">Privacidad</a></small>
+      <span>Pagos en línea en modo de prueba: todavía no se cobra dinero real.</span>
+      <small>Fotos de comida: fotógrafos de <a href="https://unsplash.com" rel="noopener">Unsplash</a>. · <a href="/privacidad">Privacidad</a> · <a href="/admin">Acceso del equipo</a></small>
     </div>
   </footer>
 
@@ -83,6 +87,7 @@
   {% endif %}
 
   <script src="/static/js/nav.js?v=3"></script>
+  <script src="/static/js/validacion.js?v=1"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

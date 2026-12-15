@@ -8,12 +8,14 @@ services:
       # Si Windows reservó el 8000 (pasa tras reiniciar: netsh ... show excludedportrange), use otro puerto:
       #   PowerShell: $env:APPRESSO_PUERTO="8888"; docker compose up -d   y   ngrok http 127.0.0.1:8888
       - "127.0.0.1:${APPRESSO_PUERTO:-8000}:8000"
+    env_file:  # llaves de Wompi y URL pública (ver .env.example); el archivo .env no se sube al repositorio
+      - path: .env
+        required: false
     environment:
       APPRESSO_MONGO_URI: mongodb://mongo:27017
-      # Dentro de Docker ninguna petición llega desde 127.0.0.1: sin esto, cocina (atender/despachar/deshacer)
-      # y guardar en /entrenar quedan en solo lectura. El profesor evalúa la pasarela de pagos, que no lo necesita;
-      # actívelo solo si el equipo debe operar cocina desde otro dispositivo:
-      #   APPRESSO_ENTRENAMIENTO=1 docker compose up -d   (PowerShell: $env:APPRESSO_ENTRENAMIENTO="1")
+      # El equipo entra en /admin/login con su cuenta (cree la primera con:
+      #   docker compose exec app python -m appresso_food.equipo crear correo@dominio.com admin "Su nombre").
+      # APPRESSO_ENTRENAMIENTO=1 da los permisos del equipo a cualquiera: solo para desarrollo, nunca publicado.
       APPRESSO_ENTRENAMIENTO: ${APPRESSO_ENTRENAMIENTO:-0}
     volumes:
       - datos:/data                                         # base SQLite (pedidos)

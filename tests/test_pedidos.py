@@ -28,7 +28,7 @@ class PedidosTest(_ConBaseTemporal):
     def test_numeros_invalidos_son_400(self):
         self.assertEqual(self._pedir(quantity=["abc"]).status_code, 400)
         self.assertEqual(self._pedir(product_id=["x"]).status_code, 400)
-        self.assertEqual(storage.get_pending_orders(), [])
+        self.assertEqual(storage.get_all_orders(), [])
 
     def test_cantidad_maxima_por_producto(self):
         self.assertEqual(self._pedir(quantity=[str(paginas.MAX_CANTIDAD + 1)]).status_code, 400)
@@ -36,12 +36,12 @@ class PedidosTest(_ConBaseTemporal):
 
     def test_canal_desconocido_es_400(self):
         self.assertEqual(self._pedir(channel="drone").status_code, 400)
-        self.assertEqual(storage.get_pending_orders(), [])
+        self.assertEqual(storage.get_all_orders(), [])
 
     def test_nombre_largo_es_400_y_se_quitan_espacios(self):
         self.assertEqual(self._pedir(client="A" * (paginas.MAX_NOMBRE + 1)).status_code, 400)
         self.assertEqual(self._pedir(client="  Ana  ").status_code, 200)
-        self.assertEqual(storage.get_pending_orders()[0].client, "Ana")
+        self.assertEqual(storage.get_all_orders()[0].client, "Ana")
 
     def test_sin_inventario_no_crea_el_pedido(self):
         conn = storage._connect()
@@ -51,7 +51,7 @@ class PedidosTest(_ConBaseTemporal):
         respuesta = self._pedir()
         self.assertEqual(respuesta.status_code, 400)
         self.assertIn("No alcanza el inventario", respuesta.text)
-        self.assertEqual(storage.get_pending_orders(), [])
+        self.assertEqual(storage.get_all_orders(), [])
 
     def test_inventario_se_suma_entre_productos_del_mismo_pedido(self):
         # Dos líneas del mismo producto: cada una cabe sola, juntas no.
@@ -70,9 +70,9 @@ class PedidosTest(_ConBaseTemporal):
         primero = self._pedir(pedido_token=token)
         segundo = self._pedir(pedido_token=token)
         self.assertEqual((primero.status_code, segundo.status_code), (200, 200))
-        self.assertEqual(len(storage.get_pending_orders()), 1)
+        self.assertEqual(len(storage.get_all_orders()), 1)
         self._pedir(pedido_token="otro-formulario")
-        self.assertEqual(len(storage.get_pending_orders()), 2)
+        self.assertEqual(len(storage.get_all_orders()), 2)
 
     def test_cada_pagina_trae_un_token_nuevo(self):
         patron = r'name="pedido_token" value="([^"]+)"'
@@ -90,7 +90,8 @@ class KioskoTest(_ConBaseTemporal):
         respuesta = self.client.post("/pedidos", data=datos)
         self.assertIn("Sin queso, Sin salsa", respuesta.text)
         self.assertNotIn("alert(1)", respuesta.text)
-        self.assertEqual(storage.get_pending_orders()[0].notas, "Sin queso, Sin salsa")
+        self.assertEqual(storage.get_all_orders()[0].notas, "Sin queso, Sin salsa")
+        self.entrar("cocina")
         self.assertIn("Sin queso, Sin salsa", self.client.get("/cocina").text)
 
     def test_el_kiosko_ofrece_extras_notas_y_accesibilidad(self):
@@ -104,7 +105,7 @@ class KioskoTest(_ConBaseTemporal):
 
 
 class CocinaTest(_ConBaseTemporal):
-    """Atender, despachar y deshacer piden el token del equipo del local."""
+    """Cocina es del equipo: sin sesión no se ve ni se opera, y las acciones piden además el token de la página."""
 
     def setUp(self):
         super().setUp()
@@ -113,17 +114,17 @@ class CocinaTest(_ConBaseTemporal):
         self.pedido = runtime.place_order("Ana", CHANNEL_LOCAL, None, [item], served_by=None).order
         self.addCleanup(os.environ.pop, "APPRESSO_ENTRENAMIENTO", None)
 
-    def test_sin_token_no_se_puede_operar_cocina(self):
-        os.environ.pop("APPRESSO_ENTRENAMIENTO", None)
-        html = self.client.get("/cocina").text
-        self.assertIn("Solo lectura", html)
-        self.assertIn('name="token" value=""', html)
+    def test_sin_sesion_o_sin_token_no_se_puede_operar_cocina(self):
+        self.assertEqual(self.client.get("/cocina", follow_redirects=False).headers["location"], "/admin/login?siguiente=/cocina")
+        for accion in ("atender", "despachar", "deshacer"):
+            self.assertEqual(self.client.post(f"/cocina/{accion}", data={"token": "x"}, follow_redirects=False).status_code, 303)
+        self.entrar("repartidor")
         for accion in ("atender", "despachar", "deshacer"):
             self.assertEqual(self.client.post(f"/cocina/{accion}", data={"token": "adivinado"}).status_code, 403)
         self.assertEqual(len(storage.get_pending_orders()), 1)
 
     def test_con_el_token_de_la_pagina_se_atiende(self):
-        os.environ["APPRESSO_ENTRENAMIENTO"] = "1"
+        self.entrar("cocina")
         token = re.search(r'name="token" value="([^"]+)"', self.client.get("/cocina").text).group(1)
         self.assertEqual(self.client.post("/cocina/atender", data={"token": "otro"}).status_code, 403)
         self.assertEqual(self.client.post("/cocina/atender", data={"token": token}, follow_redirects=False).status_code, 303)
@@ -149,10 +150,11 @@ class PagoTest(_ConBaseTemporal):
                                 json={"idTxn": id_txn, "clave": self.pedido.pay_key if clave is None else clave})
 
     def test_pago_valido_por_el_total_marca_el_pedido(self):
-        self.assertRegex(self._confirmacion(), rf'href="/transacciones\?pedido=\d+&valor={int(self.pedido.total)}&clave=[\w-]+"')
+        self.assertRegex(self._confirmacion(), r'href="/pagar/\d+\?clave=[\w-]+"')
         self.assertEqual(self._pagar("t1").status_code, 200)
         self.assertEqual(storage.get_order(self.pedido.order_id).paid_txn, "t1")
         self.assertEqual(self._pagar("t1").status_code, 200)  # reintentar el mismo pago no falla
+        self.entrar("cocina")
         self.assertIn("Pagado", self.client.get("/cocina").text)
 
     def test_rechaza_pagos_que_no_cuadran(self):

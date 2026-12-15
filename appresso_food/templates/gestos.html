@@ -208,7 +208,7 @@
     </div>
     <p class="tutorial__credito">Ilustraciones de manos: <a href="https://github.com/googlefonts/noto-emoji" target="_blank" rel="noopener">Noto Emoji</a> de Google (Apache 2.0).</p>
 </dialog>
-<p class="kiosko__equipo">Para el equipo: <a href="/entrenar">Entrenar la red</a> · <a href="/gestos/ml5">ml5.js</a></p>
+{% if usuario_equipo(request) %}<p class="kiosko__equipo">Para el equipo: <a href="/entrenar">Entrenar la red</a> · <a href="/gestos/ml5">ml5.js</a></p>{% endif %}
 {% endblock %}
 
 {% block scripts %}

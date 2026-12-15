@@ -95,19 +95,19 @@ class LogsSinDatosSensiblesTest(unittest.TestCase):
 
     def test_un_json_malicioso_no_rompe_ni_esquiva_el_registro(self):
         app = FastAPI()
-        app.post("/eco")(lambda: {"ok": True})
+        app.post("/api/transactions")(lambda: {"ok": True})
         http_log.install(app, Path(tempfile.mkdtemp()) / "http.log")
         c = TestClient(app)
         envenenado, profundo = '{"nombre": "\\ud800"}', "[" * 3000 + "]" * 3000
         for cuerpo in (envenenado, profundo):
-            self.assertEqual(c.post("/eco", content=cuerpo, headers={"Content-Type": "application/json"}).status_code, 200)
+            self.assertEqual(c.post("/api/transactions", content=cuerpo, headers={"Content-Type": "application/json"}).status_code, 200)
         r = c.get("/api/logs/http?limit=10")
         self.assertEqual(r.status_code, 200)  # antes el carácter inválido dejaba esta ruta respondiendo 500
         rutas = [e["ruta"] for e in r.json()["peticiones"]]
-        self.assertEqual(rutas.count("/eco"), 2)  # las dos quedaron registradas, también la anidada
+        self.assertEqual(rutas.count("/api/transactions"), 2)  # las dos quedaron registradas, también la anidada
 
     def test_la_traza_no_se_entrega_por_la_url_publica(self):
-        entrada = {"n": 999999, "traza": "Traceback (most recent call last): ...", "id": "x"}
+        entrada = {"n": 999999, "ruta": "/api/productos", "traza": "Traceback (most recent call last): ...", "id": "x"}
         app = FastAPI()
         app.include_router(http_log.router)
         with mock.patch.object(http_log, "_requests", [entrada]):
@@ -115,10 +115,43 @@ class LogsSinDatosSensiblesTest(unittest.TestCase):
         self.assertEqual([e["traza"] for e in datos["peticiones"]], [None])
 
 
+class RegistroPublicoTest(_ConBaseTemporal):
+    """Sin sesión, /api/logs/http solo muestra la pasarela: nada de pedidos, domicilios, cuentas ni facturas."""
+
+    def test_ni_clientes_ni_respuestas_de_apis_con_rol(self):
+        from appresso_food import paginas
+        from appresso_food.api import auth, negocio_api
+        from test_gestos import iniciar_sesion
+        app = FastAPI()
+        for router in (paginas.router, auth.router, negocio_api.router, productos_api.router):
+            app.include_router(router)
+        with mock.patch.object(http_log, "_requests", []):
+            http_log.install(app, Path(self._tmp.name) / "logs" / "http.log")
+            self.addCleanup(self._cerrar_registro)
+            admin, anonimo = TestClient(app), TestClient(app)
+            iniciar_sesion(admin, "admin")
+            admin.get("/api/usuarios")
+            anonimo.post("/api/domicilios/cotizar", json={"lat": 6.2090, "lng": -75.5670})  # la respuesta trae las distancias
+            anonimo.post("/pedidos", data={"client": "Persona Ficticia", "channel": "local", "token_equipo": "secreto-equipo"})
+            anonimo.post("/api/productos", json={"nombre": "Monitor del bot", "precio": 1000})
+            publico, completo = (c.get("/api/logs/http?limit=100") for c in (anonimo, admin))
+        self.assertEqual({e["ruta"] for e in publico.json()["peticiones"]}, {"/api/productos"})
+        for dato in ("km_recta", "Persona", "laura.admin", "Laura"):
+            self.assertNotIn(dato, publico.text)
+        self.assertIn("/api/domicilios/cotizar", completo.text)  # el administrador sí ve todo
+        self.assertNotIn("secreto-equipo", completo.text)  # pero el token del equipo no queda escrito
+
+    @staticmethod
+    def _cerrar_registro():
+        for manejador in list(http_log.logger.handlers):  # en Windows, el archivo abierto impide borrar la carpeta temporal
+            manejador.close()
+            http_log.logger.removeHandler(manejador)
+
+
 class PrivacidadTest(_ConBaseTemporal):
     def test_la_pagina_explica_la_camara_y_la_ley(self):
         html = self.client.get("/privacidad").text
-        for texto in ("No guardamos imágenes ni video", "Ley 1581 de 2012", "appresso_served_by", 'id="camara"'):
+        for texto in ("No guardamos imágenes ni video", "Ley 1581 de 2012", "appresso_sesion", 'id="camara"'):
             self.assertIn(texto, html)
         self.assertNotIn('id="aviso-privacidad"', html)  # en la propia página no hace falta el aviso
 

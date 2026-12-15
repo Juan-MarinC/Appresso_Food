@@ -5,6 +5,7 @@ aplicación, para que el negocio (SQLite) siga siendo la fuente de verdad.
 """
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import List, Optional
 
 from appresso_food.nucleo import facturacion, storage
@@ -13,7 +14,9 @@ from appresso_food.nucleo.graph import RESTAURANT_NODE, DeliveryGraph, build_gra
 from appresso_food.nucleo.models import (
     CHANNEL_DOMICILIO,
     CHANNEL_LOCAL,
+    STATUS_CANCELADO,
     STATUS_ENTREGADO,
+    STATUS_PENDIENTE_PAGO,
     STATUS_SOLICITADO,
     Order,
     OrderItem,
@@ -61,10 +64,11 @@ def init_runtime() -> None:
 
 def place_order(client: str, channel: str, neighborhood: Optional[str], items: List[OrderItem], served_by: Optional[str],
                 para_llevar: bool = False, notas: Optional[str] = None, descuento_pct: float = 0,
-                entrega: Optional[dict] = None, recogida: Optional[dict] = None) -> OrderResult:
+                entrega: Optional[dict] = None, recogida: Optional[dict] = None, pago_pendiente: bool = False) -> OrderResult:
     """`entrega` es el domicilio marcado en el mapa (mapa.cotizar + lat, lng y dirección): trae ya la sede, el barrio y
     la ruta de Dijkstra. Sin él, el domicilio sale del restaurante hacia `neighborhood` (como antes del mapa).
-    `recogida` ({sede, recoger_a}) es un pedido para recoger en una sede a cierta hora."""
+    `recogida` ({sede, recoger_a}) es un pedido para recoger en una sede a cierta hora.
+    Con `pago_pendiente` (pedido de un cliente) no entra a la cola ni al despacho hasta confirmar_pago."""
     facturacion.calcular(items, descuento_pct)  # valida el descuento antes de crear nada (FacturaError)
     route = None
     distance_km = None
@@ -91,7 +95,7 @@ def place_order(client: str, channel: str, neighborhood: Optional[str], items: L
         client=client,
         channel=channel,
         items=items,
-        status=STATUS_SOLICITADO,
+        status=STATUS_PENDIENTE_PAGO if pago_pendiente else STATUS_SOLICITADO,
         neighborhood=neighborhood,
         served_by=served_by,
         distance_km=distance_km,
@@ -107,13 +111,52 @@ def place_order(client: str, channel: str, neighborhood: Optional[str], items: L
 
     warnings = storage.deduct_ingredients_for_items(items)
 
-    pending_queue.enqueue(order.order_id)
-    if channel == CHANNEL_DOMICILIO:
-        dispatch_heap.push(order.order_id, client, neighborhood, distance_km, eta_minutes)
+    if not pago_pendiente:
+        _a_la_cola(order)
 
     undo_stack.push(UndoAction(kind="crear_pedido", order_id=order.order_id, payload=order))
 
     return OrderResult(order=order, warnings=warnings, factura=factura)
+
+
+def _a_la_cola(order: Order) -> None:
+    pending_queue.enqueue(order.order_id)
+    if order.channel == CHANNEL_DOMICILIO and order.neighborhood and order.distance_km is not None:
+        dispatch_heap.push(order.order_id, order.client, order.neighborhood, order.distance_km, order.eta_minutes or 0.0)
+
+
+def confirmar_pago(order_id: int) -> bool:
+    """El pedido que esperaba el pago entra a la cola de cocina (y al despacho si es domicilio). Solo una vez."""
+    order = storage.get_order(order_id)
+    if order is None or order.status != STATUS_PENDIENTE_PAGO:
+        return False
+    storage.update_order_status(order_id, STATUS_SOLICITADO)
+    _a_la_cola(order)
+    return True
+
+
+MINUTOS_PARA_PAGAR = 180  # un pedido sin pagar se cancela solo a las 3 horas
+
+
+def cancelar_sin_pagar(order_id: int, motivo: str) -> bool:
+    """Cancela un pedido que nunca se pagó: devuelve el inventario y anula la factura con una nota crédito (queda en
+    la cadena). El pedido no se borra, queda "Cancelado": si llega un pago tardío, sigue habiendo a qué unirlo."""
+    order = storage.get_order(order_id)
+    if order is None or order.status != STATUS_PENDIENTE_PAGO or order.paid_txn:
+        return False
+    storage.update_order_status(order_id, STATUS_CANCELADO)  # primero: confirmar_pago ya no lo manda a la cola
+    storage.restore_ingredients_for_items(order.items)
+    factura = facturacion.factura_de(order_id)
+    if factura:
+        facturacion.anular_factura(factura["number"], motivo)
+    return True
+
+
+def vencer_sin_pagar(ahora: Optional[datetime] = None) -> int:
+    """Cancela los pedidos que llevan más de MINUTOS_PARA_PAGAR sin pagarse. Devuelve cuántos."""
+    limite = (ahora or datetime.now()) - timedelta(minutes=MINUTOS_PARA_PAGAR)
+    vencidos = [o for o in storage.get_orders_awaiting_payment() if datetime.fromisoformat(o.created_at) < limite]
+    return sum(cancelar_sin_pagar(o.order_id, "Sin pagar después de 3 horas") for o in vencidos)
 
 
 def advance_pending() -> Optional[Order]:

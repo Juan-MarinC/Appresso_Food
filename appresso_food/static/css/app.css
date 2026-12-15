@@ -330,6 +330,9 @@ label {
 }
 
 input[type="text"],
+input[type="email"],
+input[type="password"],
+input[type="search"],
 select {
     width: 100%;
     border: 1px solid var(--border);
@@ -931,3 +934,81 @@ form.anular input { min-width: 120px; padding: 6px 10px; border: 1px solid var(-
 .ia-fraude { color: #b3261e; }
 .ia-normal { color: #1b5e20; }
 .ia-veredicto { font-size: 1.05rem; }
+
+/* --- Versión administrador (equipo) --------------------------------------------------------------------------- */
+.barra--admin { background: var(--text); }
+.barra--admin .marca strong, .barra--admin .marca small, .barra--admin .nav > a, .barra--admin .nav summary { color: #fff; }
+.barra--admin .marca span { color: var(--resalte); }
+.barra--admin .nav > a[aria-current="page"] { background: #fff; color: var(--text); }
+.barra--admin .menu-movil { color: #fff; }
+.nav__salir { display: inline; margin: 0; }
+.nav__salir button { border: 1px solid currentColor; border-radius: 999px; padding: 6px 14px; background: transparent; color: inherit; font: inherit; font-weight: 700; cursor: pointer; }
+.barra--admin .nav__salir button { color: #fff; }
+.admin-inicio h1 { margin: 4px 0 6px; }
+.admin-tarjetas { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; margin-top: 18px; }
+.admin-tarjeta { display: grid; gap: 6px; text-decoration: none; color: var(--text); transition: transform .12s, box-shadow .15s; }
+.admin-tarjeta:hover, .admin-tarjeta:focus-visible { transform: translateY(-2px); box-shadow: 0 10px 22px -12px rgba(42, 33, 28, .35); }
+.admin-tarjeta strong { font-size: 1.1rem; }
+.admin-tarjeta span { color: var(--muted); font-size: .92rem; }
+.acceso { max-width: 440px; margin: 24px auto; }
+.acceso h1 { margin: 4px 0 6px; }
+.acceso__form { display: grid; gap: 12px; margin-top: 14px; }
+.acceso__nota { margin-top: 14px; }
+.acceso > .primary-btn { display: inline-block; margin-top: 14px; text-decoration: none; }
+.form-clave { display: flex; gap: 6px; }
+.form-clave input { min-width: 0; width: 150px; }
+
+/* --- Mensajes de validación propios (validacion.js) ------------------------------------------------------------- */
+.campo-error { margin: 6px 0 0; color: #b3261e; font-size: .88rem; font-weight: 700; }
+.campo-error::before { content: "⚠ "; }
+[aria-invalid="true"] { border-color: #b3261e !important; box-shadow: 0 0 0 3px rgba(179, 38, 30, .14); }
+
+/* --- Caja con sesión dentro del formulario de pedido ---------------------------------------------------------- */
+.caja-equipo { margin: 4px 0 16px; padding: 12px 14px; border: 1px dashed var(--border); border-radius: 12px; background: #fff; }
+.caja-equipo p { margin: 0 0 8px; }
+
+/* --- Pago del cliente (/pagar) --------------------------------------------------------------------------------- */
+.pago { display: grid; grid-template-columns: 1.4fr .8fr; gap: 20px; align-items: start; }
+.pago > * { min-width: 0; }
+@media (max-width: 900px) { .pago { grid-template-columns: 1fr; } }
+.pago h1 { margin: 4px 0 14px; }
+.pago__campos { display: grid; gap: 12px; }
+.pago__metodos { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.pago__metodos legend { padding: 0; margin-bottom: 8px; font-weight: 800; }
+.pago__metodos .campo-error { flex-basis: 100%; }
+.pago__metodo { position: relative; }
+.pago__metodo input { position: absolute; opacity: 0; }
+.pago__metodo span { display: inline-block; padding: 10px 16px; border: 2px solid var(--border); border-radius: 999px; background: #fff; font-weight: 700; cursor: pointer; }
+.pago__metodo input:checked + span { border-color: var(--text); background: var(--text); color: #fff; }
+.pago__metodo input:focus-visible + span { outline: 3px solid var(--resalte); outline-offset: 2px; }
+.pago__boton { display: inline-block; margin-top: 6px; text-align: center; text-decoration: none; }
+.pago__medios { list-style: none; margin: 4px 0 12px; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.pago__medios li { padding: 8px 14px; border: 1px solid var(--border); border-radius: 999px; background: #fff; font-weight: 700; font-size: .9rem; }
+.pago__nota { margin: 0; font-size: .85rem; }
+.pago__resultado { margin-bottom: 14px; padding: 14px 16px; border-radius: 12px; }
+.pago__resultado p { margin: 0 0 4px; }
+.pago__resultado--ok { background: #e7f4e7; color: var(--success); }
+.pago__resultado--revision { background: #fff3dc; color: var(--warning); }
+.pago__items { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 6px; }
+.pago__items li, .pago__total { display: flex; justify-content: space-between; gap: 10px; }
+.pago__total { margin: 0 0 10px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 1.1rem; }
+
+/* --- Paso de pago en la confirmación y lista por cobrar en cocina --------------------------------------------- */
+.pagar-ahora { margin: 14px 0; padding: 18px; border: 2px solid var(--text); border-radius: 16px; background: #fff; }
+.pagar-ahora h2 { margin: 0 0 6px; font-size: 1.4rem; }
+.pagar-ahora p { margin: 0 0 10px; }
+.pagar-ahora .primary-btn { display: inline-block; text-decoration: none; }
+.por-cobrar { margin-bottom: 18px; border: 2px dashed var(--resalte); }
+.por-cobrar__accion { display: flex; align-items: center; gap: 10px; }
+.por-cobrar__accion form { margin: 0; }
+
+/* --- Seguimiento del pedido (cliente sin cuenta) ------------------------------------------------------------- */
+.seguimiento { margin: 16px 0; padding: 16px; border: 1px solid var(--border); border-radius: 14px; background: #fff; }
+.seguimiento h3 { margin: 0 0 10px; }
+.seguimiento__pasos { list-style: none; display: flex; gap: 8px; margin: 0 0 12px; padding: 0; counter-reset: paso; }
+.seguimiento__pasos li { flex: 1; padding: 8px 10px; border-radius: 10px; background: var(--crema-3); color: var(--muted); font-weight: 700; font-size: .9rem; text-align: center; }
+.seguimiento__pasos li.hecho { background: #e7f4e7; color: var(--success); }
+.seguimiento__pasos li.actual { background: var(--resalte); color: var(--text); }
+.seguimiento__enlace { display: flex; gap: 8px; }
+.seguimiento__enlace input { flex: 1; min-width: 0; }
+@media (max-width: 520px) { .seguimiento__pasos { flex-direction: column; } }

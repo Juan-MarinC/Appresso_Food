@@ -19,8 +19,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from appresso_food.nucleo import seed_data, storage
-from appresso_food.api.gestos_api import _directo_y_local
+from appresso_food.nucleo import storage
+from appresso_food.api import auth
 from appresso_food.api.api_helpers import error_response, json_body, read_json_object, verify_hash
 from appresso_food.antifraude.fraud_config import FraudConfig
 from appresso_food.antifraude.fraud_validation import EMPTY_FIELD, INVALID_NAME, INVALID_TYPE, INVALID_VALUE, MAX_VALUE, NULL_FIELD, FieldError
@@ -146,14 +146,15 @@ def get_product(product_id: int):
     return _public(_get_or_404(product_id))
 
 
-# El menú del local no se cambia desde afuera: con la URL pública cualquiera podría poner precios en 0 o borrarlo.
-# Para practicar PUT, PATCH y DELETE se crea un producto propio con POST (así lo hace tests/prueba_profesor.py).
-MENU = {nombre.casefold() for nombre, _, _ in seed_data.PRODUCTS}
+# Lo que vende la tienda solo lo cambia el administrador: si no, cualquiera bajaría un precio, pagaría y lo restauraría.
+# Para practicar PUT, PATCH y DELETE se crea un producto propio con POST (así lo hace tests/prueba_profesor.py): sin
+# sesión queda marcado como `publico`, se edita sin sesión y no aparece en la tienda. Si el administrador lo guarda
+# (PUT o PATCH), pasa a ser del menú.
 MAX_PRODUCTOS = 100  # sin tope, alguien podría llenar el menú de la página de pedir con miles de productos
 
 
 def _menu_protegido(product: Product, request: Request) -> Optional[JSONResponse]:
-    if product.name.casefold() in MENU and not _directo_y_local(request):
+    if not product.publico and not auth.permite(request, "administracion"):
         return error_response(
             403, "MENU_PROTEGIDO",
             f"'{product.name}' es parte del menú del local y no se modifica por la API pública. "
@@ -179,7 +180,8 @@ async def create_product(request: Request):
     if len(storage.get_products()) >= MAX_PRODUCTOS:
         return error_response(409, "LIMITE_PRODUCTOS", f"Ya hay {MAX_PRODUCTOS} productos: elimine alguno de los que creó antes de agregar otro.")
     try:
-        product = storage.create_product(clean["nombre"], clean.get("categoria") or _categoria_canonica(DEFAULT_CATEGORY), clean["precio"])
+        product = storage.create_product(clean["nombre"], clean.get("categoria") or _categoria_canonica(DEFAULT_CATEGORY), clean["precio"],
+                                         publico=not auth.permite(request, "administracion"))
     except sqlite3.IntegrityError:
         return error_response(409, "NOMBRE_DUPLICADO", f"Ya existe un producto llamado '{clean['nombre']}'.")
     notes = [] if "categoria" in clean else [f"No se envió 'categoria': se usó '{DEFAULT_CATEGORY}'."]
@@ -205,7 +207,8 @@ async def replace_product(product_id: int, request: Request):
     conflict = _name_taken(clean["nombre"], product_id)
     if conflict:
         return conflict
-    product = storage.update_product(product_id, clean["nombre"], clean.get("categoria") or _categoria_canonica(DEFAULT_CATEGORY), clean["precio"])
+    product = storage.update_product(product_id, clean["nombre"], clean.get("categoria") or _categoria_canonica(DEFAULT_CATEGORY), clean["precio"],
+                                     publico=not auth.permite(request, "administracion"))
     notes = [] if "categoria" in clean else [f"PUT reemplaza todo: como no se envió 'categoria', quedó '{DEFAULT_CATEGORY}'. Use PATCH para conservarla."]
     return _ok(200, f"Producto {product_id} reemplazado completo (PUT).", product, ignored, hash_check, antes=_public(before), notas=notes)
 
@@ -233,7 +236,8 @@ async def patch_product(product_id: int, request: Request):
         if conflict:
             return conflict
     product = storage.update_product(
-        product_id, clean.get("nombre", before.name), clean.get("categoria", before.category), clean.get("precio", before.price)
+        product_id, clean.get("nombre", before.name), clean.get("categoria", before.category), clean.get("precio", before.price),
+        publico=not auth.permite(request, "administracion"),
     )
     return _ok(200, f"Producto {product_id} actualizado parcialmente (PATCH): cambió {', '.join(clean)}.", product, ignored, hash_check,
                antes=_public(before), campos_actualizados=list(clean))

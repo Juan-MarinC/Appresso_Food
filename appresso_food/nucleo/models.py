@@ -8,8 +8,10 @@ from typing import List, Optional
 CHANNEL_LOCAL = "local"
 CHANNEL_DOMICILIO = "domicilio"
 
+STATUS_PENDIENTE_PAGO = "Pendiente de pago"  # pedido del cliente: entra a la cola cuando se paga
 STATUS_SOLICITADO = "Solicitado"
 STATUS_ENTREGADO = "Entregado"
+STATUS_CANCELADO = "Cancelado"  # pedido que nunca se pagó: no se borra, por si llega un pago tardío
 
 
 @dataclass
@@ -18,6 +20,7 @@ class Product:
     name: str
     category: str
     price: float
+    publico: bool = False  # creado sin sesión por la API pública: se puede editar sin sesión, pero no se vende
 
 
 @dataclass

@@ -19,7 +19,27 @@
         <button type="button" class="button" id="aviso-ayuda-ok">Voy en camino</button>
     </div>
 
-    {% if not token %}<div class="warning-banner">Solo lectura: para atender, despachar o deshacer abre Cocina en el equipo del local (no por ngrok).</div>{% endif %}
+    {% if not token %}<div class="warning-banner">Solo lectura: inicia sesión con una cuenta del equipo para atender, despachar o deshacer.</div>{% endif %}
+
+    {% if por_cobrar %}
+    <div class="panel por-cobrar">
+        <h2>Por cobrar</h2>
+        <p class="subtitle">Pedidos de clientes que aún no se pagan: entran a la cola cuando se pagan en línea o en caja.
+            Si en 3 horas no se pagan, se cancelan solos (vuelve el inventario y se anula la factura).</p>
+        <div class="queue-list">
+            {% for order in por_cobrar %}
+            <div class="queue-item">
+                <span>Pedido {{ order.order_id }} &middot; {{ order.client }} &middot; {{ order.channel }}{% if order.para_llevar %} &middot; <strong>para llevar</strong>{% endif %}{% if order.notas %} &middot; <strong>{{ order.notas }}</strong>{% endif %}{% if order.recoger_a %} &middot; recoge en <strong>{{ order.sede }}</strong> a las {{ order.recoger_a[11:16] }}{% endif %}</span>
+                <span class="por-cobrar__accion"><strong>{{ order.total|pesos }}</strong>
+                {% if puede_cobrar and token %}
+                <form method="post" action="/cocina/cobrar/{{ order.order_id }}"><input type="hidden" name="token" value="{{ token }}"><button type="submit" class="button secondary">Cobrado en caja</button></form>
+                <form method="post" action="/cocina/cancelar/{{ order.order_id }}"><input type="hidden" name="token" value="{{ token }}"><button type="submit" class="enlace" aria-label="Cancelar el pedido {{ order.order_id }}">Cancelar</button></form>
+                {% endif %}</span>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
 
     <div class="content-grid">
         <div class="panel">

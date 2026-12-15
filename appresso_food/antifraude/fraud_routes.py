@@ -19,6 +19,7 @@ from appresso_food.antifraude.fraud_config import FraudConfig
 from appresso_food.antifraude.fraud_repo import InMemoryRepository, MongoRepository
 from appresso_food.antifraude.fraud_service import ANOMALY_STATES, INVALID_STATES, FraudService, build_file_logger
 
+from appresso_food.api import auth
 from appresso_food.web import BASE_DIR, templates
 router = APIRouter()
 
@@ -123,12 +124,12 @@ def _page_context(request: Request) -> dict:
     }
 
 
-@router.get("/transacciones")
+@router.get("/transacciones", dependencies=[auth.requiere("herramientas")])
 def transactions_page(request: Request):
     return templates.TemplateResponse("transacciones.html", _page_context(request))
 
 
-@router.get("/antifraude")
+@router.get("/antifraude", dependencies=[auth.requiere("herramientas")])
 def antifraud_page(request: Request):
     return templates.TemplateResponse("antifraude.html", _page_context(request))
 

@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from appresso_food import paginas
-from appresso_food.api import negocio_api, productos_api
+from appresso_food.api import auth, negocio_api, productos_api
 from appresso_food.nucleo import facturacion, runtime, storage
 from appresso_food.nucleo.limpieza import clave, duplicados, duplicados_ingenuo, nombre_propio, parse_precio
 from appresso_food.nucleo.counter import OperationCounter
@@ -18,7 +18,7 @@ from appresso_food.nucleo.algorithms import (
     count_orders_per_client, count_orders_per_client_naive, insertion_sort_by_total, merge_sort_by_date, top_items,
 )
 from appresso_food.nucleo.models import CHANNEL_LOCAL, OrderItem
-from test_gestos import _ConBaseTemporal
+from test_gestos import _ConBaseTemporal, iniciar_sesion
 
 
 class _ConApi(_ConBaseTemporal):
@@ -29,14 +29,18 @@ class _ConApi(_ConBaseTemporal):
         app.include_router(paginas.router)
         app.include_router(negocio_api.router)
         app.include_router(productos_api.router)
+        app.include_router(auth.router)
         self.api = TestClient(app)
         self.producto = next(p for p in storage.get_products() if p.name == "Hamburguesa Clásica")  # $16.000
         self.addCleanup(os.environ.pop, "APPRESSO_ENTRENAMIENTO", None)
 
     def _caja(self) -> str:
-        """Token de la caja del local (como si se abriera la página en el equipo del servidor)."""
-        os.environ["APPRESSO_ENTRENAMIENTO"] = "1"
+        """Token de la caja: la página de pedidos se lo da a quien inició sesión con rol de caja."""
+        iniciar_sesion(self.api, "cajero")
         return re.search(r'name="token_equipo" value="([^"]+)"', self.api.get("/").text).group(1)
+
+    def _entrar(self, rol: str = "admin") -> None:
+        iniciar_sesion(self.api, rol)
 
     def _pedir(self, **cambios):
         datos = {"client": "Ana", "channel": "local", "product_id": [str(self.producto.id)], "quantity": ["2"]}
@@ -51,7 +55,7 @@ class FacturasTest(_ConApi):
         self.assertEqual((factura["number"], factura["subtotal"], factura["discount"], factura["total"]), ("FV-000001", 32000, 3200, 28800))
         self.assertEqual(factura["tax"], round(28800 - 28800 / 1.08))  # impoconsumo 8 % incluido en el precio
         self.assertIn("FV-000001", html)
-        self.assertIn("valor=28800", html)  # se cobra el total con descuento
+        self.assertIn("Pagar $28.800", html)  # se cobra el total con descuento
 
     def test_consecutivo_y_descuento_fuera_de_rango(self):
         self._pedir()
@@ -67,21 +71,30 @@ class FacturasTest(_ConApi):
         self.assertEqual(tipos, [("FV-000001", "FACTURA", None), ("NC-000001", "ANULACION", "FV-000001")])
         self.assertTrue(facturacion.integridad()["facturas"]["ok"])
 
-    def test_solo_la_caja_del_local_puede_dar_descuentos(self):
-        os.environ.pop("APPRESSO_ENTRENAMIENTO", None)
-        self.assertNotIn('name="descuento"', self.api.get("/").text)  # por la URL pública ni aparece el campo
+    def test_solo_la_caja_puede_dar_descuentos(self):
+        self.assertNotIn('name="descuento"', self.api.get("/").text)  # sin sesión ni aparece el campo
         r = self._pedir(descuento="30", token_equipo="adivinado")
         self.assertEqual(r.status_code, 400)
-        self.assertIn("caja del local", r.text)
+        self.assertIn("solo los aplica la caja", r.text)
+        self._entrar("cocina")
+        self.assertNotIn('name="descuento"', self.api.get("/").text)  # cocina tampoco da descuentos
         self.assertEqual(storage.get_invoices(), [])  # no se creó pedido ni factura
 
-    def test_anular_por_api_exige_el_token_del_equipo(self):
+    def test_anular_por_api_exige_sesion_de_caja_y_el_token(self):
         self._pedir()
-        r = self.api.post("/api/facturas/FV-000001/anular", json={"motivo": "prueba", "token": "adivinado"})
-        self.assertEqual((r.status_code, r.json()["motivo"]), (403, "SOLO_EQUIPO"))
+        anular = lambda: self.api.post("/api/facturas/FV-000001/anular", json={"motivo": "prueba", "token": "adivinado"})
+        self.assertEqual(anular().status_code, 401)  # sin sesión
+        self._entrar("cocina")
+        self.assertEqual(anular().status_code, 403)  # cocina no anula facturas
+        self._entrar("cajero")
+        self.assertEqual((anular().status_code, anular().json()["motivo"]), (403, "SOLO_EQUIPO"))  # token equivocado
 
 
 class IntegridadTest(_ConApi):
+    def setUp(self):
+        super().setUp()
+        self._entrar("admin")
+
     def test_cambiar_una_factura_rompe_la_cadena_en_esa_fila(self):
         for _ in range(3):
             self._pedir()
@@ -121,33 +134,44 @@ class IntegridadTest(_ConApi):
 
 
 class UsuariosYCategoriasTest(_ConApi):
+    def test_usuarios_y_categorias_son_del_administrador(self):
+        self.assertEqual(self.api.get("/api/usuarios").status_code, 401)
+        self.assertEqual(self.api.post("/api/categorias", json={"nombre": "Postres"}).status_code, 401)
+        self._entrar("cajero")
+        self.assertEqual(self.api.get("/api/usuarios").status_code, 403)
+        self.assertEqual(self.api.get("/api/categorias").status_code, 200)  # el menú sí es público
+
     def test_crud_de_usuarios_con_roles(self):
+        self._entrar("admin")
         r = self.api.post("/api/usuarios", json={"nombre": "  ana  LÓPEZ ", "email": "ANA@Correo.com", "rol": "cajero"})
         self.assertEqual(r.status_code, 201)
         usuario = r.json()["usuario"]
         self.assertEqual(usuario["nombre"], "Ana López")  # limpio
-        self.assertEqual(usuario["email"], "an***@correo.com")  # por la URL pública el correo va enmascarado
-        self.assertEqual(storage.get_user(usuario["id"])[2], "ana@correo.com")  # guardado completo y en minúsculas
-        self.assertNotIn("laura.admin@", str(self.api.get("/api/usuarios").json()))
+        self.assertEqual(usuario["email"], "ana@correo.com")  # guardado completo y en minúsculas
+        self.assertNotIn("password", str(self.api.get("/api/usuarios").json()))  # el hash nunca sale por la API
         self.assertEqual(self.api.post("/api/usuarios", json={"nombre": "Otra", "email": "ana@correo.com", "rol": "cocina"}).status_code, 409)
         self.assertEqual(self.api.post("/api/usuarios", json={"nombre": "X", "email": "malo", "rol": "jefe"}).status_code, 422)
         self.assertEqual(self.api.patch(f"/api/usuarios/{usuario['id']}", json={"rol": "cocina"}).json()["usuario"]["rol"], "cocina")
         self.assertEqual(len(self.api.get("/api/usuarios?rol=cocina").json()), 2)
+        self.assertFalse(usuario["con_contrasena"])
+        self.assertEqual(self.api.post(f"/api/usuarios/{usuario['id']}/contrasena", json={"contrasena": "corta"}).status_code, 422)
+        self.assertEqual(self.api.post(f"/api/usuarios/{usuario['id']}/contrasena", json={"contrasena": "cocina-segura-1"}).status_code, 200)
+        self.assertTrue(self.api.get(f"/api/usuarios/{usuario['id']}").json()["con_contrasena"])
         self.assertEqual(self.api.delete(f"/api/usuarios/{usuario['id']}").status_code, 200)
-        sembrado = self.api.get("/api/usuarios").json()[0]
-        self.assertEqual(self.api.delete(f"/api/usuarios/{sembrado['id']}").status_code, 403)
+        yo = storage.user_for_login("admin.prueba@appresso.test")[0]
+        self.assertEqual(self.api.delete(f"/api/usuarios/{yo}").json()["motivo"], "PROPIA_CUENTA")  # no se deja por fuera
+        self.assertEqual(self.api.patch(f"/api/usuarios/{yo}", json={"rol": "cocina"}).status_code, 409)
 
     def test_crud_de_categorias_y_productos_unificados(self):
+        self._entrar("admin")
         r = self.api.post("/api/categorias", json={"nombre": "Postres"})
         self.assertEqual(r.status_code, 201)
         self.assertEqual(self.api.post("/api/categorias", json={"nombre": " postrés "}).status_code, 409)
         bebidas = next(c for c in self.api.get("/api/categorias").json() if c["nombre"] == "Bebidas")
-        self.assertEqual(self.api.delete(f"/api/categorias/{bebidas['id']}").status_code, 403)  # es del menú
         producto = self.api.post("/api/productos", json={"nombre": "Limonada", "precio": 6000, "categoria": "  bebidas "}).json()
         self.assertEqual(producto["producto"]["categoria"], "Bebidas")  # se usó la existente
         self.assertEqual(self.api.post("/api/productos", json={"nombre": "limonáda", "precio": 1}).status_code, 409)  # duplicado
-        r = self.api.put(f"/api/categorias/{bebidas['id']}", json={"nombre": "Lo que sea"})
-        self.assertEqual((r.status_code, r.json()["motivo"]), (403, "CATEGORIA_PROTEGIDA"))  # la del menú no se renombra
+        self.assertEqual(self.api.delete(f"/api/categorias/{bebidas['id']}").status_code, 409)  # la usan productos
         postres = self.api.get("/api/categorias").json()
         postres = next(c for c in postres if c["nombre"] == "Postres")
         propio = self.api.post("/api/productos", json={"nombre": "Flan", "precio": 7000, "categoria": "postres"}).json()
@@ -174,7 +198,44 @@ class LimpiezaTest(unittest.TestCase):
         self.assertEqual(contador.comparisons, 5 * 4 // 2)  # n(n-1)/2
 
 
+class PreciosDeLaTiendaTest(_ConApi):
+    """Nadie sin sesión cambia lo que vende la tienda: si no, bajaría un precio, pagaría y lo restauraría."""
+
+    def test_un_anonimo_no_toca_los_productos_del_administrador(self):
+        self._entrar("admin")
+        combo = self.api.post("/api/productos", json={"nombre": "Combo Familiar", "precio": 45000}).json()["producto"]["id"]
+        anonimo = TestClient(self.api.app)
+        self.assertIn("Combo Familiar", anonimo.get("/").text)
+        for metodo, cuerpo in (("PATCH", {"precio": 2000}), ("PUT", {"nombre": "Combo Familiar", "precio": 2000}), ("DELETE", None)):
+            self.assertEqual(anonimo.request(metodo, f"/api/productos/{combo}", json=cuerpo).status_code, 403, metodo)
+        self.assertEqual(storage.get_product(combo).price, 45000)
+
+    def test_lo_que_crea_un_anonimo_no_se_vende(self):
+        barato = self.api.post("/api/productos", json={"nombre": "Hamburguesa Doble Especial", "precio": 1500}).json()["producto"]["id"]
+        self.assertNotIn("Hamburguesa Doble Especial", self.api.get("/").text)
+        self.assertEqual(self._pedir(product_id=[str(barato)]).status_code, 400)
+        self.assertEqual(storage.get_all_orders(), [])
+        self.assertEqual(self.api.patch(f"/api/productos/{barato}", json={"precio": 1600}).status_code, 200)  # el bot sigue igual
+        self._entrar("admin")
+        self.api.patch(f"/api/productos/{barato}", json={"precio": 30000})  # guardado por el administrador: pasa al menú
+        self.assertIn("Hamburguesa Doble Especial", self.api.get("/").text)
+        self.assertEqual(TestClient(self.api.app).patch(f"/api/productos/{barato}", json={"precio": 1}).status_code, 403)
+
+    def test_una_base_vieja_no_vende_lo_que_creo_el_bot(self):
+        storage.create_product("Monitor del bot", "General", 800000)
+        conn = sqlite3.connect(storage.DB_PATH)
+        conn.execute("ALTER TABLE products DROP COLUMN publico")
+        conn.commit()
+        conn.close()
+        storage.init_db()
+        self.assertEqual([p.name for p in storage.get_products() if p.publico], ["Monitor del bot"])
+
+
 class CalidadTest(_ConApi):
+    def setUp(self):
+        super().setUp()
+        self._entrar("admin")
+
     def test_el_reporte_encuentra_clientes_repetidos_y_categorias_inconsistentes(self):
         for nombre in ("Ana López", "ana lopez"):
             runtime.place_order(nombre, CHANNEL_LOCAL, None, [OrderItem(self.producto.id, self.producto.name, 1, self.producto.price)], None)
@@ -220,6 +281,7 @@ class AlgoritmosFinalTest(_ConApi):
         self.assertTrue(10 < crecimiento < 20, crecimiento)  # O(n log n): algo más que 10
 
     def test_la_pagina_y_el_csv_de_la_comparacion(self):
+        self._entrar("admin")
         html = self.api.post("/laboratorio", data={"size": "25000"}).text
         self.assertIn("Comparación de algoritmos", html)
         self.assertIn("≈ estimado", html)  # 10.000 y 25.000 no se corren en O(n²)
@@ -237,15 +299,17 @@ class PaginasTest(_ConApi):
         self.assertIn("FV-000001", html)
 
     def test_panel_facturas_y_administracion(self):
-        self._pedir(descuento="10", served_by="Carlos", token_equipo=self._caja())
-        panel = self.api.get("/panel").text
-        for texto in ("Ventas facturadas", "Integridad", "Calidad de datos", "Empleados", "Benchmark", "Carlos"):
-            self.assertIn(texto, panel)
-        os.environ.pop("APPRESSO_ENTRENAMIENTO", None)  # de nuevo como alguien por la URL pública
+        self._pedir(descuento="10", served_by="Inventado", token_equipo=self._caja())  # deja la sesión de caja abierta
+        self.assertEqual(storage.get_all_orders()[-1].served_by, "Prueba cajero")  # lo dice la sesión, no el formulario
         facturas = self.api.get("/facturas").text
         self.assertIn("FV-000001", facturas)
         self.assertIn("cadena íntegra", facturas)
-        self.assertIn("Solo lectura", facturas)  # TestClient no es el equipo del local: no puede anular
+        self.assertNotIn("Solo lectura", facturas)  # la caja con sesión puede anular
+        self.assertEqual(self.api.get("/panel").status_code, 403)  # el panel del negocio es del administrador
+        self._entrar("admin")
+        panel = self.api.get("/panel").text
+        for texto in ("Ventas facturadas", "Integridad", "Calidad de datos", "Empleados", "Benchmark", "Prueba cajero"):
+            self.assertIn(texto, panel)
         self.assertIn("Crear usuario", self.api.get("/administracion").text)
 
 
@@ -256,7 +320,9 @@ class IaTest(_ConApi):
         app = FastAPI()
         app.include_router(ia_api.router)
         app.include_router(paginas.router)
+        app.include_router(auth.router)
         self.ia = TestClient(app)
+        iniciar_sesion(self.ia, "admin")  # la IA es una herramienta del administrador
 
     def _con_transacciones(self, transacciones):
         from unittest import mock
