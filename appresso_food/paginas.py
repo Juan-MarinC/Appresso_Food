@@ -1,19 +1,23 @@
 """Páginas HTML de la app de comidas: pedir, cocina, dashboard, cliente y laboratorio."""
 
 import itertools
+import os
 import secrets
 import time
 from collections import OrderedDict
 from datetime import date, datetime
 from typing import List, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Form, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from appresso_food.antifraude import fraud_routes
 from appresso_food.antifraude.fraud_service import STATUS_VALID
-from appresso_food.api import gestos_api
-from appresso_food.nucleo import analitica, facturacion, mapa, ranking, runtime, storage
+from appresso_food.api import auth, gestos_api
+from appresso_food.api.api_helpers import error_response, json_body, read_json_object
+from appresso_food.nucleo import analitica, facturacion, mapa, ranking, runtime, storage, wompi
 from appresso_food.nucleo.limpieza import duplicados, duplicados_ingenuo, nombre_propio, normalizar_texto, reporte_calidad
 from appresso_food.nucleo.algorithms import (
     count_orders_per_client, count_orders_per_client_naive, find_order_linear, insertion_sort_by_total, merge_sort_by_date,
@@ -23,14 +27,13 @@ from appresso_food.nucleo.counter import OperationCounter
 from appresso_food.nucleo.demo_data import generate_demo_orders
 from appresso_food.nucleo.graph import RESTAURANT_NODE
 from appresso_food.nucleo.growth import arithmetic_progression, infer_weekly_increase, weeks_to_reach
-from appresso_food.nucleo.models import CHANNEL_DOMICILIO, CHANNEL_LOCAL, STATUS_ENTREGADO, OrderItem
+from appresso_food.nucleo.models import CHANNEL_DOMICILIO, CHANNEL_LOCAL, STATUS_CANCELADO, STATUS_ENTREGADO, OrderItem
 from appresso_food.nucleo.regression import predict_sales_numpy
 from appresso_food.nucleo.runtime import CoverageError, StockError
 from appresso_food.web import templates
 
 router = APIRouter()
 
-SERVED_BY_COOKIE = "appresso_served_by"
 
 # Fotos en static/img/menu (créditos en CREDITOS.md); un producto sin foto muestra el emoji de su categoría.
 FOTOS_MENU = {
@@ -74,14 +77,15 @@ def _common_context(request: Request) -> dict:
     top = ranking.most_ordered(5)
     return {
         "request": request,
-        "products": storage.get_products(),
+        "products": [p for p in storage.get_products() if not p.publico],  # lo creado por la API pública no se vende
         "fotos": FOTOS_MENU,
         "neighborhoods": storage.get_neighborhood_names(),
         "top_products": top,
         "popular_product_names": {name for name, _ in top},
-        "served_by": request.cookies.get(SERVED_BY_COOKIE, ""),
+        "atiende": auth.usuario(request) if auth.permite(request, "facturas") else None,  # caja o admin tomando el pedido
         "pedido_token": secrets.token_urlsafe(16),  # cada formulario nuevo trae el suyo
-        "token_equipo": gestos_api.token_para(request) or "",  # solo el equipo del local puede dar descuentos
+        "sedes_recogida": mapa.sedes_recogida(),
+        "token_equipo": gestos_api.token_para(request) if auth.permite(request, "facturas") else "",  # descuentos: caja y admin
     }
 
 
@@ -111,7 +115,7 @@ CLASES_GESTOS = [
 MINIMO_EJEMPLOS = 30
 
 
-@router.get("/entrenar")
+@router.get("/entrenar", dependencies=[auth.requiere("herramientas")])
 async def train_page(request: Request):
     return templates.TemplateResponse("entrenar.html", {"request": request, "clases": CLASES_GESTOS, "minimo": MINIMO_EJEMPLOS,
                                                       "token": gestos_api.token_para(request) or ""})
@@ -128,7 +132,7 @@ async def privacy_page(request: Request):
     return templates.TemplateResponse("privacidad.html", {"request": request})
 
 
-@router.get("/gestos/ml5")
+@router.get("/gestos/ml5", dependencies=[auth.requiere("herramientas")])
 async def ml5_page(request: Request):
     """Submódulo de exposición: cómo usa el kiosko ml5.js, sus límites, privacidad y la ley, con un laboratorio en vivo."""
     clases = len(CLASES_GESTOS)
@@ -139,7 +143,7 @@ async def ml5_page(request: Request):
     })
 
 
-@router.get("/proyecto")
+@router.get("/proyecto", dependencies=[auth.requiere("herramientas")])
 async def project_page(request: Request):
     """Presentación del proyecto final: qué hace la web, cómo y para qué, bugs encontrados y cómo se resolvieron."""
     return templates.TemplateResponse("proyecto.html", {"request": request})
@@ -182,6 +186,10 @@ def pay_order(order_id: int, idTxn: str = Body(..., min_length=1, max_length=64)
         raise HTTPException(404, f"No existe el pedido #{order_id}.")
     if not order.clave_valida(clave):
         raise HTTPException(403, "Este pedido solo se puede pagar desde su página de confirmación.")
+    if wompi.configurado():
+        raise HTTPException(409, "Los pagos de pedidos se hacen con Wompi: el pago simulado está desactivado.")
+    if order.status == STATUS_CANCELADO:
+        raise HTTPException(409, f"El pedido #{order_id} se canceló porque no se pagó a tiempo.")
     if order.paid_txn == idTxn:
         return {"ok": True, "pedido": order_id, "idTxn": idTxn}  # reintento del mismo pago
     txn = fraud_routes.get_service().repo.get_transaction(idTxn)
@@ -196,7 +204,147 @@ def pay_order(order_id: int, idTxn: str = Body(..., min_length=1, max_length=64)
     if not storage.mark_order_paid(order_id, idTxn):
         raise HTTPException(409, "El pedido ya estaba pagado o esa transacción ya pagó otro pedido.")
     facturacion.registrar_pago(order_id, idTxn, txn.get("metodo_pago"), a_pagar)
+    runtime.confirmar_pago(order_id)
     return {"ok": True, "pedido": order_id, "idTxn": idTxn}
+
+
+# ======================================================================
+# [EXPOSICIÓN] PAGO DEL CLIENTE
+# Con Wompi, el cliente paga en la página de Wompi. Sin Wompi hay un pago
+# simulado: el servidor arma la transacción, la pasa por la pasarela antifraude
+# (validación, hash, ventana deslizante) y, si queda VALID, la une al pedido.
+# GET /api/transactions es público: a la pasarela no va ningún dato del cliente.
+# ======================================================================
+METODOS_EN_LINEA = ("Tarjeta", "Nequi", "Daviplata", "PSE", "Transferencia")  # efectivo se paga al recoger
+
+
+def _pedido_con_clave(order_id: int, clave: str):
+    order = storage.get_order(order_id)
+    if order is None or not order.clave_valida(clave):
+        raise HTTPException(404, f"No encontramos el pedido #{order_id}.")  # sin clave tampoco confirma que existe
+    return order
+
+
+def _a_pagar(order) -> float:
+    factura = facturacion.factura_de(order.order_id)
+    return factura["total"] if factura else order.total  # con descuento, se paga el total de la factura
+
+
+def _pagina_pago(request: Request, order, clave: str, estado_http: int = 200, **extra):
+    return templates.TemplateResponse("pagar.html", {
+        "request": request, "order": storage.get_order(order.order_id), "clave": clave, "metodos": METODOS_EN_LINEA,
+        "a_pagar": _a_pagar(order), "wompi": wompi.configurado(), "wompi_entorno": wompi.entorno(), **extra,
+    }, status_code=estado_http)
+
+
+def _url_publica(request: Request) -> str:
+    """Base de la app para que Wompi devuelva al cliente: APPRESSO_URL_PUBLICA o la del propio pedido (túnel incluido)."""
+    if os.getenv("APPRESSO_URL_PUBLICA"):
+        return os.getenv("APPRESSO_URL_PUBLICA").rstrip("/")
+    esquema = request.headers.get("x-forwarded-proto") or request.url.scheme
+    return f"{esquema}://{request.headers.get('host', request.url.netloc)}"
+
+
+def _marcar_pagado_wompi(order, transaccion: dict) -> None:
+    """Une el pedido con la transacción aprobada; si el regreso y el evento llegan a la vez, solo cuenta una."""
+    if storage.mark_order_paid(order.order_id, transaccion["id"]):
+        facturacion.registrar_pago(order.order_id, transaccion["id"], transaccion.get("payment_method_type") or "Wompi", _a_pagar(order))
+        runtime.confirmar_pago(order.order_id)
+
+
+@router.get("/pagar/{order_id}")
+async def pay_page(request: Request, order_id: int, clave: str = "", aprobado: bool = False):
+    order = _pedido_con_clave(order_id, clave)
+    return _pagina_pago(request, order, clave, pagado_ahora=aprobado and bool(order.paid_txn))
+
+
+@router.post("/pagar/{order_id}")
+async def pay_submit(request: Request, order_id: int, clave: str = Form(""), metodo: str = Form("")):
+    order = _pedido_con_clave(order_id, clave)
+    if order.paid_txn:
+        return _pagina_pago(request, order, clave)
+    if wompi.configurado():  # con pagos reales, el pago simulado no existe
+        return _pagina_pago(request, order, clave, error="Este pago se hace con Wompi.", estado_http=409)
+    if order.status == STATUS_CANCELADO:
+        return _pagina_pago(request, order, clave, estado_http=409)
+    if metodo not in METODOS_EN_LINEA:
+        return _pagina_pago(request, order, clave, error="Elige cómo vas a pagar.", estado_http=400)
+    transaccion = {"idTxn": f"P{order_id}-{secrets.token_hex(5)}", "user": f"pedido-{order_id}@tienda.invalid",
+                   "date": datetime.now().isoformat(timespec="seconds"), "value": _a_pagar(order), "paymentMethod": metodo}
+    resultado = await run_in_threadpool(fraud_routes.get_service().process, transaccion)
+    estado = resultado.body.get("estado")
+    if estado == STATUS_VALID:
+        try:
+            pay_order(order_id, idTxn=transaccion["idTxn"], clave=clave)
+        except HTTPException as exc:
+            return _pagina_pago(request, order, clave, error=f"No pudimos registrar el pago: {exc.detail}", estado_http=409)
+        # Después de un POST exitoso se redirige: recargar la página no vuelve a enviar el pago.
+        return RedirectResponse(f"/pagar/{order_id}?clave={quote(clave)}&aprobado=1", status_code=303)
+    if resultado.body.get("ok"):  # aceptada pero sospechosa: no cuenta como pago hasta revisarla
+        return _pagina_pago(request, order, clave, revision=True, estado_http=202)
+    errores = resultado.body.get("errores") or []
+    mensaje = "; ".join(e.get("mensaje", "") for e in errores if isinstance(e, dict)) or resultado.body.get("mensaje") or "Revisa tus datos."
+    return _pagina_pago(request, order, clave, error=f"No pudimos procesar el pago: {mensaje}", estado_http=422)
+
+
+@router.post("/pagar/{order_id}/wompi")
+async def pay_with_wompi(request: Request, order_id: int, clave: str = Form("")):
+    """Lleva al cliente a la página de pago de Wompi con una referencia nueva y la firma de integridad."""
+    order = _pedido_con_clave(order_id, clave)
+    if order.paid_txn:
+        return RedirectResponse(f"/pagar/{order_id}?clave={quote(clave)}", status_code=303)
+    if not wompi.configurado():
+        raise HTTPException(503, "Los pagos en línea todavía no están configurados.")
+    if order.status == STATUS_CANCELADO:
+        return RedirectResponse(f"/pagar/{order_id}?clave={quote(clave)}", status_code=303)
+    ref = wompi.referencia(order_id, secrets.token_hex(4))
+    volver = f"{_url_publica(request)}/pagar/{order_id}/resultado?clave={quote(clave)}"
+    return RedirectResponse(wompi.url_checkout(ref, wompi.centavos(_a_pagar(order)), volver, order.client), status_code=303)
+
+
+@router.get("/pagar/{order_id}/resultado")
+async def pay_result(request: Request, order_id: int, clave: str = "", id: str = ""):
+    """Regreso desde Wompi (?id=<transacción>): el estado se le pregunta a Wompi, no se cree lo que dice la URL."""
+    order = _pedido_con_clave(order_id, clave)
+    if order.paid_txn:
+        return _pagina_pago(request, order, clave, pagado_ahora=True)
+    transaccion = await run_in_threadpool(wompi.consultar, id)
+    if transaccion is None and id:  # Wompi no respondió: quizá ya pagó, así que se reintenta en vez de ofrecer pagar otra vez
+        return _pagina_pago(request, order, clave, pendiente=True)
+    error = wompi.problema(transaccion, order_id, _a_pagar(order))
+    if error:
+        return _pagina_pago(request, order, clave, error=error, estado_http=409)
+    estado = transaccion.get("status")
+    if estado == "APPROVED":
+        _marcar_pagado_wompi(order, transaccion)
+        return _pagina_pago(request, order, clave, pagado_ahora=True)
+    if estado == "PENDING":
+        return _pagina_pago(request, order, clave, pendiente=True)
+    return _pagina_pago(request, order, clave, error="El pago no fue aprobado. Puedes intentarlo de nuevo, con otro medio si quieres.",
+                        estado_http=402)
+
+
+@router.post("/api/pagos/wompi/eventos", include_in_schema=False)
+async def wompi_event(request: Request):
+    """Evento de Wompi (transaction.updated): confirma el pago aunque el cliente haya cerrado la página. Solo con firma."""
+    evento, error = await read_json_object(request)
+    if error:
+        return error
+    if not wompi.evento_valido(evento):
+        return error_response(401, "FIRMA_INVALIDA", "La firma del evento no coincide con el secreto de eventos.")
+    # La firma no cubre todos los campos (la referencia no va firmada): del evento solo se usa el id, y estado,
+    # referencia y monto se le preguntan a Wompi. Así un evento copiado y editado no paga otro pedido.
+    transaccion_id = str(((evento.get("data") or {}).get("transaction") or {}).get("id") or "")
+    if evento.get("event") == "transaction.updated" and transaccion_id:
+        transaccion = await run_in_threadpool(wompi.consultar, transaccion_id)
+        if transaccion is None:
+            return error_response(503, "WOMPI_NO_RESPONDE", "No se pudo consultar la transacción en Wompi; reintente.")
+        order_id = wompi.pedido_de(transaccion.get("reference"))
+        order = storage.get_order(order_id) if order_id else None
+        if (transaccion.get("id") == transaccion_id and transaccion.get("status") == "APPROVED" and order
+                and not order.paid_txn and not wompi.problema(transaccion, order_id, _a_pagar(order))):
+            _marcar_pagado_wompi(order, transaccion)
+    return {"ok": True}  # cualquier respuesta distinta de 200 hace que Wompi reintente
 
 
 # --- Avisos de ayuda desde el kiosko de gestos hacia cocina ---
@@ -222,13 +370,13 @@ async def ask_for_help():
     return _aviso_publico(aviso, ahora)
 
 
-@router.get("/api/ayuda")
+@router.get("/api/ayuda", dependencies=[auth.requiere("cocina")])
 async def pending_help():
     ahora = time.time()
     return [_aviso_publico(a, ahora) for a in _avisos_ayuda]
 
 
-@router.post("/api/ayuda/{aviso_id}/atender")
+@router.post("/api/ayuda/{aviso_id}/atender", dependencies=[auth.requiere("cocina")])
 async def attend_help(aviso_id: int):
     aviso = next((a for a in _avisos_ayuda if a["id"] == aviso_id), None)
     if aviso is None:
@@ -240,6 +388,7 @@ async def attend_help(aviso_id: int):
 # --- Pedidos ---
 MAX_CANTIDAD = 50  # por producto; más que eso en un kiosko es un error de dedo
 MAX_NOMBRE = 60
+MAX_DIRECCION = 160
 # Un doble clic o recargar la confirmación reenvía el mismo formulario: con su token se devuelve el pedido ya hecho.
 # shortcut: en memoria y solo los últimos 200; pasar a una columna en orders si se usan varios workers.
 _pedidos_por_token: "OrderedDict[str, runtime.OrderResult]" = OrderedDict()
@@ -255,6 +404,9 @@ def _confirmacion(request: Request, result: runtime.OrderResult):
             "warnings": result.warnings,
             "factura": result.factura or facturacion.factura_de(result.order.order_id),
             "top_products": ranking.most_ordered(5),
+            "preparacion_min": mapa.PREPARACION_MIN,
+            "sede_info": mapa._sede(result.order.sede) if result.order.sede else None,
+            "wompi": wompi.configurado(),
         },
     )
 
@@ -275,7 +427,6 @@ async def create_order(
     client: str = Form(...),
     channel: str = Form(...),
     neighborhood: Optional[str] = Form(None),
-    served_by: str = Form(""),
 ):
     form = await request.form()
     # ======================================================================
@@ -293,19 +444,21 @@ async def create_order(
         return templates.TemplateResponse("index.html", context, status_code=400)
 
     # Limpieza en la frontera: "ana  LÓPEZ" y "Ana López" quedan como el mismo cliente.
-    client, served_by = nombre_propio(client), normalizar_texto(served_by)
+    client = nombre_propio(client)
+    # Quién tomó el pedido lo dice la sesión de caja (o admin), nunca un campo del formulario.
+    served_by = auth.usuario(request)["nombre"] if auth.permite(request, "facturas") else None
     try:
         descuento = float(str(form.get("descuento") or "0").replace(",", "."))
     except ValueError:
         return rechazar("El descuento debe ser un número.")
     if descuento:
         # Un descuento lo da el cajero desde el equipo del local, no cualquiera que abra la URL pública.
-        if not gestos_api.token_valido(request, form.get("token_equipo")):
-            return rechazar("Los descuentos solo se aplican desde la caja del local.")
+        if not (auth.permite(request, "facturas") and gestos_api.token_valido(request, form.get("token_equipo"))):
+            return rechazar("Los descuentos solo los aplica la caja: inicie sesión con una cuenta de caja o de administrador.")
     if channel not in (CHANNEL_LOCAL, CHANNEL_DOMICILIO):
         return rechazar("Elige si el pedido es para el local o a domicilio.")
-    if len(client) > MAX_NOMBRE or len(served_by) > MAX_NOMBRE:
-        return rechazar(f"Los nombres pueden tener máximo {MAX_NOMBRE} caracteres.")
+    if len(client) > MAX_NOMBRE:
+        return rechazar(f"El nombre puede tener máximo {MAX_NOMBRE} caracteres.")
 
     product_ids = form.getlist("product_id")
     quantities = form.getlist("quantity")
@@ -320,11 +473,44 @@ async def create_order(
         if quantity > MAX_CANTIDAD:
             return rechazar(f"Máximo {MAX_CANTIDAD} unidades por producto.")
         product = storage.get_product(product_id)
-        if product:
+        if product and not product.publico:
             items.append(OrderItem(product_id=product.id, product_name=product.name, quantity=quantity, unit_price=product.price))
 
     if not items:
         return rechazar("Selecciona al menos un producto con cantidad mayor a cero.")
+
+    # ======================================================================
+    # [EXPOSICIÓN] DOMICILIO MARCADO EN EL MAPA
+    # El navegador manda el punto (lat, lng) y la dirección; la sede, la ruta y el tiempo los recalcula el servidor.
+    # ======================================================================
+    entrega = None
+    if channel == CHANNEL_DOMICILIO and (form.get("lat") or form.get("lng")):
+        try:
+            lat, lng = float(str(form.get("lat"))), float(str(form.get("lng")))
+        except ValueError:
+            return rechazar("La ubicación marcada en el mapa no es válida. Márcala de nuevo.")
+        direccion = normalizar_texto(form.get("direccion") or "")
+        if not direccion:
+            return rechazar("Escribe la dirección de entrega (calle, número y apartamento o casa).")
+        if len(direccion) > MAX_DIRECCION:
+            return rechazar(f"La dirección puede tener máximo {MAX_DIRECCION} caracteres.")
+        cotizacion = mapa.cotizar(lat, lng)
+        if not cotizacion["ok"]:
+            return rechazar(cotizacion["mensaje"])
+        entrega = {**cotizacion, "lat": round(lat, 6), "lng": round(lng, 6), "direccion": direccion}
+    elif channel == CHANNEL_DOMICILIO and not neighborhood:
+        return rechazar("Marca en el mapa dónde te llevamos el pedido.")
+
+    # Recoger en una sede: la hora la valida el servidor contra el horario de la sede (el kiosko no manda sede).
+    recogida = None
+    if channel == CHANNEL_LOCAL and form.get("recoger") and not form.get("sede"):
+        return rechazar("Elige la sede donde recoges tu pedido.")
+    if channel == CHANNEL_LOCAL and form.get("sede"):
+        sede = str(form.get("sede"))
+        hora, error = mapa.validar_recogida(sede, str(form.get("recoger_a") or ""))
+        if error:
+            return rechazar(error)
+        recogida = {"sede": sede, "recoger_a": hora.isoformat(timespec="minutes")}
 
     try:
         result = runtime.place_order(
@@ -332,10 +518,13 @@ async def create_order(
             channel=channel,
             neighborhood=neighborhood if channel == CHANNEL_DOMICILIO else None,
             items=items,
-            served_by=served_by or None,
+            served_by=served_by,
             para_llevar=form.get("para_llevar") == "1",
             notas=", ".join(n for n in NOTAS_COCINA if n in form.getlist("nota")) or None,
             descuento_pct=descuento,
+            entrega=entrega,
+            recogida=recogida,
+            pago_pendiente=not auth.permite(request, "facturas"),
         )
     except (CoverageError, StockError, facturacion.FacturaError) as exc:
         return rechazar(str(exc))
@@ -344,27 +533,32 @@ async def create_order(
         _pedidos_por_token[token] = result
         if len(_pedidos_por_token) > PEDIDOS_RECORDADOS:
             _pedidos_por_token.popitem(last=False)
-    response = _confirmacion(request, result)
-    if served_by:
-        response.set_cookie(SERVED_BY_COOKIE, served_by, max_age=60 * 60 * 24 * 30)
-    return response
+    return _confirmacion(request, result)
 
 
 @router.get("/api/domicilios/mapa")
 async def delivery_map():
+    """Sedes (con cobertura y si están abiertas) y grafo de barrios con coordenadas, para dibujar el mapa."""
     return mapa.datos_mapa()
 
 
-@router.get("/api/domicilios/ruta")
-async def delivery_route(barrio: str):
-    resultado = mapa.ruta_a(barrio)
-    if resultado is None:
-        return JSONResponse({"ok": False, "motivo": "FUERA_DE_COBERTURA", "mensaje": f"{barrio} no está en la zona de cobertura."}, status_code=404)
-    return resultado
+@router.post("/api/domicilios/cotizar", openapi_extra=json_body({"lat": 6.2088, "lng": -75.5674}, "Punto exacto de entrega"))
+async def delivery_quote(request: Request):
+    """Qué sede atiende un punto del mapa y en cuánto llega. POST para que la ubicación no quede en la URL."""
+    datos, error = await read_json_object(request)
+    if error:
+        return error
+    try:
+        lat, lng = float(datos.get("lat")), float(datos.get("lng"))
+    except (TypeError, ValueError):
+        return error_response(422, "UBICACION_INVALIDA", "Envíe lat y lng como números.")
+    cotizacion = mapa.cotizar(lat, lng)
+    return JSONResponse(cotizacion, status_code=200 if cotizacion["ok"] else 422)
 
 
-@router.get("/cocina")
+@router.get("/cocina", dependencies=[auth.requiere("cocina")])
 async def kitchen(request: Request):
+    runtime.vencer_sin_pagar()  # los pedidos que nunca se pagaron no se quedan para siempre en "Por cobrar"
     pending_orders = [storage.get_order(order_id) for order_id in runtime.pending_queue.as_list()]
     dispatch_list = runtime.dispatch_heap.as_priority_list()
     undo_preview = runtime.undo_stack.peek()
@@ -374,6 +568,9 @@ async def kitchen(request: Request):
             "request": request,
             "pending_orders": [o for o in pending_orders if o],
             "dispatch_list": dispatch_list,
+            "domicilios": {e.order_id: storage.get_order(e.order_id) for e in dispatch_list},  # sede y dirección
+            "por_cobrar": storage.get_orders_awaiting_payment(),
+            "puede_cobrar": auth.permite(request, "facturas"),
             "undo_preview": undo_preview,
             "token": gestos_api.token_para(request) or "",
         },
@@ -391,28 +588,51 @@ def _exigir_equipo(request: Request, token: str) -> None:
         raise HTTPException(403, "Cocina solo se opera desde el equipo del local.")
 
 
-@router.post("/cocina/atender")
+@router.post("/cocina/atender", dependencies=[auth.requiere("cocina")])
 async def kitchen_advance(request: Request, token: str = Form("")):
     _exigir_equipo(request, token)
     runtime.advance_pending()
     return RedirectResponse("/cocina", status_code=303)
 
 
-@router.post("/cocina/despachar")
+@router.post("/cocina/despachar", dependencies=[auth.requiere("cocina")])
 async def kitchen_dispatch(request: Request, token: str = Form("")):
     _exigir_equipo(request, token)
     runtime.dispatch_next_delivery()
     return RedirectResponse("/cocina", status_code=303)
 
 
-@router.post("/cocina/deshacer")
+@router.post("/cocina/cobrar/{order_id}", dependencies=[auth.requiere("facturas")])
+async def kitchen_charge(request: Request, order_id: int, token: str = Form("")):
+    """La caja cobra en el mostrador (kiosko, o quien paga al recoger): queda pagado y entra a la cola."""
+    _exigir_equipo(request, token)
+    order = storage.get_order(order_id)
+    if order is None or order.paid_txn:
+        raise HTTPException(409, "Ese pedido no existe o ya está pagado.")
+    referencia = f"CAJA-{order_id}-{secrets.token_hex(4)}"
+    if storage.mark_order_paid(order_id, referencia):
+        facturacion.registrar_pago(order_id, referencia, "Efectivo", _a_pagar(order))
+        runtime.confirmar_pago(order_id)
+    return RedirectResponse("/cocina", status_code=303)
+
+
+@router.post("/cocina/cancelar/{order_id}", dependencies=[auth.requiere("facturas")])
+async def kitchen_cancel(request: Request, order_id: int, token: str = Form("")):
+    """La caja cancela un pedido que no se pagó: devuelve el inventario y anula la factura."""
+    _exigir_equipo(request, token)
+    if not runtime.cancelar_sin_pagar(order_id, "Cancelado en caja: no se pagó"):
+        raise HTTPException(409, "Solo se cancelan pedidos que siguen sin pagar.")
+    return RedirectResponse("/cocina", status_code=303)
+
+
+@router.post("/cocina/deshacer", dependencies=[auth.requiere("cocina")])
 async def kitchen_undo(request: Request, token: str = Form("")):
     _exigir_equipo(request, token)
     runtime.undo_last()
     return RedirectResponse("/cocina", status_code=303)
 
 
-@router.get("/dashboard")
+@router.get("/dashboard", dependencies=[auth.requiere("dashboard")])
 async def dashboard(request: Request):
     channel_totals = ranking.channel_comparison()
     local_daily = storage.daily_totals(CHANNEL_LOCAL)
@@ -433,7 +653,7 @@ async def dashboard(request: Request):
     )
 
 
-@router.get("/clientes/{client}")
+@router.get("/clientes/{client}", dependencies=[auth.requiere("clientes")])
 async def client_history(request: Request, client: str):
     history = storage.get_client_history(nombre_propio(client)) or storage.get_client_history(client)
     weekly_quantities = [order.total_quantity for order in history]
@@ -458,7 +678,7 @@ async def client_history(request: Request, client: str):
     )
 
 
-@router.get("/laboratorio")
+@router.get("/laboratorio", dependencies=[auth.requiere("herramientas")])
 async def lab_home(request: Request):
     return templates.TemplateResponse("laboratorio.html", {"request": request, "result": None})
 
@@ -557,7 +777,7 @@ def _comparar_algoritmos(size: int) -> List[dict]:
     return filas
 
 
-@router.post("/laboratorio")
+@router.post("/laboratorio", dependencies=[auth.requiere("herramientas")])
 async def lab_run(request: Request, size: int = Form(100)):
     return templates.TemplateResponse("laboratorio.html", {
         "request": request, "limite": LIMITE_CUADRATICO,
@@ -568,7 +788,7 @@ async def lab_run(request: Request, size: int = Form(100)):
 _benchmark_panel: dict = {}  # la comparación con n = 1000 tarda ~1 s: se calcula una vez por arranque
 
 
-@router.get("/panel")
+@router.get("/panel", dependencies=[auth.requiere("panel")])
 async def panel_page(request: Request):
     """Todo en un lugar: ventas, patrones, empleados, calidad de datos, integridad y benchmark."""
     if not _benchmark_panel:
@@ -585,7 +805,7 @@ async def panel_page(request: Request):
     })
 
 
-@router.get("/facturas")
+@router.get("/facturas", dependencies=[auth.requiere("facturas")])
 async def invoices_page(request: Request):
     return templates.TemplateResponse("facturas.html", {
         "request": request,
@@ -596,18 +816,18 @@ async def invoices_page(request: Request):
     })
 
 
-@router.get("/ia")
+@router.get("/ia", dependencies=[auth.requiere("herramientas")])
 async def ai_page(request: Request):
     """Clasificador de operaciones (TensorFlow.js) y anomalías y demanda (Simple Statistics), entrenados en el navegador."""
     return templates.TemplateResponse("ia.html", {"request": request})
 
 
-@router.get("/administracion")
+@router.get("/administracion", dependencies=[auth.requiere("administracion")])
 async def admin_page(request: Request):
     return templates.TemplateResponse("administracion.html", {"request": request})
 
 
-@router.get("/laboratorio/comparacion.csv")
+@router.get("/laboratorio/comparacion.csv", dependencies=[auth.requiere("herramientas")])
 async def lab_comparison_csv(size: int = 1000):
     """Las mediciones de la comparación, para el informe (las filas con n > 1000 traen los O(n²) estimados)."""
     claves = ("conteo_ingenuo", "conteo_rapido", "insercion", "merge", "timsort", "dup_ingenuo", "dup_rapido", "ranking", "normalizar")
@@ -622,7 +842,7 @@ async def lab_comparison_csv(size: int = 1000):
                     headers={"Content-Disposition": 'attachment; filename="comparacion_algoritmos.csv"'})
 
 
-@router.get("/laboratorio/operation_counts.csv")
+@router.get("/laboratorio/operation_counts.csv", dependencies=[auth.requiere("herramientas")])
 async def lab_csv(size: int = 100):
     """El CSV se arma al pedirlo (los pedidos de prueba son siempre los mismos): no se escribe ni se sirve ningún archivo del disco."""
     lineas = ["n,comparaciones_busqueda,sumas,llamadas_recursivas,profundidad_recursion"]

@@ -74,7 +74,12 @@ CREATE TABLE IF NOT EXISTS orders (
     created_at TEXT NOT NULL,
     para_llevar INTEGER NOT NULL DEFAULT 0,
     notas TEXT,
-    pay_key TEXT
+    pay_key TEXT,
+    sede TEXT,
+    lat REAL,
+    lng REAL,
+    direccion TEXT,
+    recoger_a TEXT
 );
 
 -- Pago de un pedido en la pasarela (antifraude): una transacción paga un solo pedido.
@@ -96,7 +101,15 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT NOT NULL UNIQUE,
     role TEXT NOT NULL CHECK (role IN ('admin', 'cajero', 'cocina', 'repartidor', 'cliente')),
     active INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    password_hash TEXT
+);
+-- Sesiones del equipo: la cookie lleva un token al azar y aquí solo se guarda su SHA-256 (si alguien copia la base,
+-- no puede entrar con lo que ve). Al borrar el usuario se borran sus sesiones.
+CREATE TABLE IF NOT EXISTS sesiones (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expira TEXT NOT NULL
 );
 -- Facturas y anulaciones (notas crédito): solo se agregan, nunca se editan. Cada fila guarda el hash de la anterior
 -- (prev_hash) y el suyo; si alguien cambia una fila, su hash deja de coincidir y la cadena se rompe desde ahí.
@@ -154,9 +167,17 @@ def init_db() -> None:
     conn.executescript(SCHEMA)
     # Bases creadas antes del kiosko: CREATE TABLE IF NOT EXISTS no agrega columnas nuevas.
     columnas = {col[1] for col in conn.execute("PRAGMA table_info(orders)")}
-    for nombre, tipo in (("para_llevar", "INTEGER NOT NULL DEFAULT 0"), ("notas", "TEXT"), ("pay_key", "TEXT")):
+    for nombre, tipo in (("para_llevar", "INTEGER NOT NULL DEFAULT 0"), ("notas", "TEXT"), ("pay_key", "TEXT"),
+                         ("sede", "TEXT"), ("lat", "REAL"), ("lng", "REAL"), ("direccion", "TEXT"), ("recoger_a", "TEXT")):
         if nombre not in columnas:
             conn.execute(f"ALTER TABLE orders ADD COLUMN {nombre} {tipo}")
+    if "publico" not in {col[1] for col in conn.execute("PRAGMA table_info(products)")}:
+        conn.execute("ALTER TABLE products ADD COLUMN publico INTEGER NOT NULL DEFAULT 0")
+        # Hasta aquí todo producto fuera del menú inicial se creó por la API pública: no se vende hasta que el admin lo guarde.
+        del_menu = [nombre for nombre, _, _ in seed_data.PRODUCTS]
+        conn.execute(f"UPDATE products SET publico = 1 WHERE name NOT IN ({','.join('?' * len(del_menu))})", del_menu)
+    if "password_hash" not in {col[1] for col in conn.execute("PRAGMA table_info(users)")}:
+        conn.execute("ALTER TABLE users ADD COLUMN password_hash TEXT")
     conn.commit()
     _seed_if_empty(conn)
     conn.close()
@@ -235,16 +256,16 @@ def _seed_if_empty(conn: sqlite3.Connection) -> None:
 
 def get_products() -> List[Product]:
     conn = _connect()
-    rows = conn.execute("SELECT id, name, category, price FROM products ORDER BY category, name").fetchall()
+    rows = conn.execute("SELECT id, name, category, price, publico FROM products ORDER BY category, name").fetchall()
     conn.close()
-    return [Product(*row) for row in rows]
+    return [Product(*row[:4], bool(row[4])) for row in rows]
 
 
 def get_product(product_id: int) -> Optional[Product]:
     conn = _connect()
-    row = conn.execute("SELECT id, name, category, price FROM products WHERE id = ?", (product_id,)).fetchone()
+    row = conn.execute("SELECT id, name, category, price, publico FROM products WHERE id = ?", (product_id,)).fetchone()
     conn.close()
-    return Product(*row) if row else None
+    return Product(*row[:4], bool(row[4])) if row else None
 
 
 def get_ingredients() -> List[Ingredient]:
@@ -356,8 +377,8 @@ def create_order(order: Order) -> int:
     cur.execute(
         """
         INSERT INTO orders (client, channel, neighborhood_id, status, served_by, distance_km, eta_minutes, route, created_at,
-                            para_llevar, notas, pay_key)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            para_llevar, notas, pay_key, sede, lat, lng, direccion, recoger_a)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             order.client,
@@ -372,6 +393,11 @@ def create_order(order: Order) -> int:
             int(order.para_llevar),
             order.notas,
             order.pay_key,
+            order.sede,
+            order.lat,
+            order.lng,
+            order.direccion,
+            order.recoger_a,
         ),
     )
     order_id = cur.lastrowid
@@ -420,7 +446,8 @@ def update_order_status(order_id: int, status: str) -> None:
 
 def _row_to_order(conn: sqlite3.Connection, row) -> Order:
     (order_id, client, channel, neighborhood_name, status, served_by,
-     distance_km, eta_minutes, route_json, created_at, para_llevar, notas, pay_key, paid_txn) = row
+     distance_km, eta_minutes, route_json, created_at, para_llevar, notas, pay_key, paid_txn,
+     sede, lat, lng, direccion, recoger_a) = row
     items_rows = conn.execute(
         """
         SELECT oi.product_id, p.name, oi.quantity, oi.unit_price
@@ -447,12 +474,18 @@ def _row_to_order(conn: sqlite3.Connection, row) -> Order:
         notas=notas,
         pay_key=pay_key,
         paid_txn=paid_txn,
+        sede=sede,
+        lat=lat,
+        lng=lng,
+        direccion=direccion,
+        recoger_a=recoger_a,
     )
 
 
 _ORDER_SELECT = """
     SELECT o.order_id, o.client, o.channel, n.name, o.status, o.served_by,
-           o.distance_km, o.eta_minutes, o.route, o.created_at, o.para_llevar, o.notas, o.pay_key, pay.id_txn
+           o.distance_km, o.eta_minutes, o.route, o.created_at, o.para_llevar, o.notas, o.pay_key, pay.id_txn,
+           o.sede, o.lat, o.lng, o.direccion, o.recoger_a
     FROM orders o
     LEFT JOIN neighborhoods n ON n.id = o.neighborhood_id
     LEFT JOIN order_payments pay ON pay.order_id = o.order_id
@@ -472,6 +505,15 @@ def get_pending_orders() -> List[Order]:
     rows = conn.execute(
         _ORDER_SELECT + " WHERE o.status = 'Solicitado' ORDER BY o.created_at"
     ).fetchall()
+    orders = [_row_to_order(conn, row) for row in rows]
+    conn.close()
+    return orders
+
+
+def get_orders_awaiting_payment() -> List[Order]:
+    """Pedidos de clientes que todavía no se pagan (no están en la cola de cocina)."""
+    conn = _connect()
+    rows = conn.execute(_ORDER_SELECT + " WHERE o.status = 'Pendiente de pago' ORDER BY o.created_at").fetchall()
     orders = [_row_to_order(conn, row) for row in rows]
     conn.close()
     return orders
@@ -591,21 +633,22 @@ def daily_totals(channel: Optional[str] = None) -> List[float]:
 # API REST de productos (GET / POST / PUT / PATCH / DELETE)
 # ---------------------------------------------------------------------------
 
-def create_product(name: str, category: str, price: float) -> Product:
+def create_product(name: str, category: str, price: float, publico: bool = False) -> Product:
     conn = _connect()
-    cur = conn.execute("INSERT INTO products (name, category, price) VALUES (?, ?, ?)", (name, category, price))
+    cur = conn.execute("INSERT INTO products (name, category, price, publico) VALUES (?, ?, ?, ?)", (name, category, price, int(publico)))
     conn.commit()
     product_id = cur.lastrowid
     conn.close()
-    return Product(product_id, name, category, price)
+    return Product(product_id, name, category, price, publico)
 
 
-def update_product(product_id: int, name: str, category: str, price: float) -> Optional[Product]:
+def update_product(product_id: int, name: str, category: str, price: float, publico: bool = False) -> Optional[Product]:
     conn = _connect()
-    cur = conn.execute("UPDATE products SET name = ?, category = ?, price = ? WHERE id = ?", (name, category, price, product_id))
+    cur = conn.execute("UPDATE products SET name = ?, category = ?, price = ?, publico = ? WHERE id = ?",
+                       (name, category, price, int(publico), product_id))
     conn.commit()
     conn.close()
-    return Product(product_id, name, category, price) if cur.rowcount else None
+    return Product(product_id, name, category, price, publico) if cur.rowcount else None
 
 
 def product_usage(product_id: int) -> Tuple[int, int]:
@@ -701,6 +744,7 @@ def create_user(name: str, email: str, role: str, active: bool) -> int:
 def update_user(user_id: int, name: str, email: str, role: str, active: bool) -> None:
     with closing(_connect()) as conn:
         conn.execute("UPDATE users SET name = ?, email = ?, role = ?, active = ? WHERE id = ?", (name, email, role, int(active), user_id))
+        conn.execute("DELETE FROM sesiones WHERE user_id = ?", (user_id,))  # con otro rol o inactivo, vuelve a entrar
         conn.commit()
 
 
@@ -752,4 +796,45 @@ def insert_chained(table: str, row: dict) -> None:
     with closing(_connect()) as conn:
         conn.execute(f"INSERT INTO {table} ({', '.join(fields)}) VALUES ({', '.join('?' * len(fields))})",
                      tuple(row[f] for f in fields))
+        conn.commit()
+
+
+# ---------------------------------------------------------------------------
+# Acceso del equipo: contraseñas (cifradas en api/auth.py) y sesiones
+# ---------------------------------------------------------------------------
+
+def user_for_login(email: str) -> Optional[tuple]:
+    """(id, nombre, email, rol, activo, password_hash) del usuario con ese correo, sin importar mayúsculas."""
+    with closing(_connect()) as conn:
+        return conn.execute("SELECT id, name, email, role, active, password_hash FROM users WHERE lower(email) = lower(?)",
+                            (email,)).fetchone()
+
+
+def set_password(user_id: int, password_hash: str) -> None:
+    with closing(_connect()) as conn:
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
+        conn.execute("DELETE FROM sesiones WHERE user_id = ?", (user_id,))  # cambiar la contraseña cierra las sesiones abiertas
+        conn.commit()
+
+
+def create_session(token_hash: str, user_id: int, expira: str) -> None:
+    with closing(_connect()) as conn:
+        conn.execute("DELETE FROM sesiones WHERE expira < ?", (datetime.now().isoformat(timespec="seconds"),))
+        conn.execute("INSERT INTO sesiones (token_hash, user_id, expira) VALUES (?, ?, ?)", (token_hash, user_id, expira))
+        conn.commit()
+
+
+def session_user(token_hash: str) -> Optional[tuple]:
+    """(id, nombre, email, rol) si la sesión existe, no venció y el usuario sigue activo."""
+    with closing(_connect()) as conn:
+        return conn.execute(
+            """SELECT u.id, u.name, u.email, u.role FROM sesiones s JOIN users u ON u.id = s.user_id
+               WHERE s.token_hash = ? AND s.expira > ? AND u.active = 1""",
+            (token_hash, datetime.now().isoformat(timespec="seconds")),
+        ).fetchone()
+
+
+def delete_session(token_hash: str) -> None:
+    with closing(_connect()) as conn:
+        conn.execute("DELETE FROM sesiones WHERE token_hash = ?", (token_hash,))
         conn.commit()

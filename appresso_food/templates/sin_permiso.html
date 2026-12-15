@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% set pagina = "admin" %}
+{% set area = "admin" %}
+
+{% block titulo %}Sin acceso - Appresso Food{% endblock %}
+
+{% block contenido %}
+<section class="panel acceso" aria-labelledby="sin-permiso-titulo">
+  <p class="eyebrow">Versión administrador</p>
+  <h1 id="sin-permiso-titulo">Esta sección no es de tu rol</h1>
+  <p class="subtitle">{{ mensaje }}</p>
+  <a class="primary-btn" href="/admin">Volver al inicio del equipo</a>
+</section>
+{% endblock %}

@@ -15,10 +15,22 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 
 from appresso_food import paginas
-from appresso_food.api import gestos_api
+from appresso_food.api import auth, gestos_api
 from appresso_food.nucleo import runtime, storage
 from appresso_food.nucleo.models import CHANNEL_DOMICILIO, OrderItem
 from appresso_food.web import STATIC_DIR
+
+
+CONTRASENA_PRUEBA = "prueba-segura-123"  # solo para las cuentas de prueba de la base temporal
+
+
+def iniciar_sesion(cliente: TestClient, rol: str = "admin") -> None:
+    """Crea (si hace falta) una cuenta del equipo con ese rol e inicia sesión en `cliente`."""
+    email = f"{rol}.prueba@appresso.test"
+    if not storage.user_for_login(email):
+        storage.set_password(storage.create_user(f"Prueba {rol}", email, rol, True), auth.cifrar(CONTRASENA_PRUEBA))
+    respuesta = cliente.post("/admin/login", data={"email": email, "contrasena": CONTRASENA_PRUEBA}, follow_redirects=False)
+    assert respuesta.status_code == 303, respuesta.text
 
 
 class _ConBaseTemporal(unittest.TestCase):
@@ -33,7 +45,12 @@ class _ConBaseTemporal(unittest.TestCase):
         app = FastAPI()
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
         app.include_router(paginas.router)
+        app.include_router(auth.router)
         self.client = TestClient(app)
+        auth._fallos.clear()  # los intentos fallidos de una prueba no bloquean a la siguiente
+
+    def entrar(self, rol: str = "admin") -> None:
+        iniciar_sesion(self.client, rol)
 
     def tearDown(self):
         storage.DB_PATH = self._original
@@ -73,7 +90,7 @@ class GestosTest(_ConBaseTemporal):
         respuesta = self.client.post("/pedidos", data=datos)
         self.assertEqual(respuesta.status_code, 200)
         self.assertIn("Ana", respuesta.text)
-        self.assertEqual(len(storage.get_pending_orders()), 1)
+        self.assertEqual(len(storage.get_all_orders()), 1)
 
     def test_combo_pedido_con_cantidad_multiplica_los_productos(self):
         html = self.client.get("/gestos").text
@@ -84,7 +101,7 @@ class GestosTest(_ConBaseTemporal):
         # Lo que arma el carrito de gestos.js con 3 de un combo: cada cantidad del combo por 3
         datos = {"client": "Ana", "channel": "local", "product_id": ids, "quantity": [str(q * 3) for q in base]}
         self.assertEqual(self.client.post("/pedidos", data=datos).status_code, 200)
-        pedido = storage.get_pending_orders()[0]
+        pedido = storage.get_all_orders()[0]
         self.assertEqual(sorted(i.quantity for i in pedido.items), sorted(q * 3 for q in base))
 
     def test_carrito_con_varios_combos_para_llevar(self):
@@ -101,9 +118,10 @@ class GestosTest(_ConBaseTemporal):
                  "product_id": list(suma), "quantity": [str(q) for q in suma.values()]}
         respuesta = self.client.post("/pedidos", data=datos)
         self.assertIn("para llevar", respuesta.text)
-        pedido = storage.get_pending_orders()[0]
+        pedido = storage.get_all_orders()[0]
         self.assertTrue(pedido.para_llevar)
         self.assertEqual(pedido.total_quantity, sum(suma.values()))
+        self.entrar("cocina")
         self.assertIn("para llevar", self.client.get("/cocina").text)
 
     def test_para_llevar_solo_aplica_al_local(self):
@@ -163,6 +181,12 @@ class AyudaTest(_ConBaseTemporal):
     def setUp(self):
         super().setUp()
         paginas._avisos_ayuda.clear()
+        self.entrar("cocina")  # el kiosko pide ayuda sin sesión; la lista y "atender" son del equipo
+
+    def test_sin_sesion_se_pide_ayuda_pero_no_se_ve_la_lista(self):
+        publico = TestClient(self.client.app)
+        self.assertEqual(publico.post("/api/ayuda").status_code, 201)
+        self.assertEqual(publico.get("/api/ayuda").status_code, 401)
 
     def test_pedir_listar_y_atender(self):
         creado = self.client.post("/api/ayuda")
@@ -188,23 +212,24 @@ class AyudaTest(_ConBaseTemporal):
         self.assertIn("cocina-ayuda.js", html)
 
 
-class ModeloGestosTest(unittest.TestCase):
-    """Guardar el modelo entrenado en /entrenar: solo desde el mismo equipo y con archivos válidos."""
+class ModeloGestosTest(_ConBaseTemporal):
+    """Guardar el modelo entrenado en /entrenar: solo con sesión del equipo (o modo entrenamiento) y archivos válidos."""
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self._original = gestos_api.MODELO_DIR, gestos_api.MUESTRAS
+        super().setUp()
+        self._modelo_original = gestos_api.MODELO_DIR, gestos_api.MUESTRAS
         gestos_api.MODELO_DIR = Path(self._tmp.name) / "gestos"
         gestos_api.MUESTRAS = Path(self._tmp.name) / "privado" / "muestras_gestos.json"
         app = FastAPI()
         app.include_router(gestos_api.router)
         app.include_router(paginas.router)
+        app.include_router(auth.router)
         self.client = TestClient(app)
 
     def tearDown(self):
-        gestos_api.MODELO_DIR, gestos_api.MUESTRAS = self._original
+        gestos_api.MODELO_DIR, gestos_api.MUESTRAS = self._modelo_original
         os.environ.pop("APPRESSO_ENTRENAMIENTO", None)
-        self._tmp.cleanup()
+        super().tearDown()
 
     def _archivos(self, **cambios):
         meta = {"outputs": {"0": {"uniqueValues": ["combo1", "nada"]}}, "_muestras": 240, "_precision": 97.5, "_entrenado": "2026-01-02T03:04:05"}  # como lo guarda ml5
@@ -231,21 +256,15 @@ class ModeloGestosTest(unittest.TestCase):
         self.assertEqual(self._guardar(**{"Sec-Fetch-Site": "cross-site"}).status_code, 403)
         self.assertFalse(gestos_api.MODELO_DIR.exists())
 
-    def test_por_ngrok_la_pagina_no_entrega_el_token(self):
-        # Por un túnel todo llega desde 127.0.0.1, pero el proxy agrega X-Forwarded-For.
-        original = gestos_api.LOCALES
-        gestos_api.LOCALES = original | {"testclient", "testserver"}  # el cliente de pruebas hace de "mismo equipo"
-        self.addCleanup(setattr, gestos_api, "LOCALES", original)
-        local = self.client
-        self.assertIn(gestos_api.TOKEN, local.get("/entrenar").text)
-        por_tunel = local.get("/entrenar", headers={"X-Forwarded-For": "203.0.113.9"}).text
-        self.assertNotIn(gestos_api.TOKEN, por_tunel)
-        self.assertNotIn(gestos_api.TOKEN, local.get("/entrenar", headers={"CF-Connecting-IP": "203.0.113.9"}).text)
-        # DNS rebinding: llega desde 127.0.0.1 pero con el Host del sitio atacante.
-        self.assertNotIn(gestos_api.TOKEN, local.get("/entrenar", headers={"Host": "atacante.example:8000"}).text)
-        tunel = local.post("/api/gestos/modelo", files=self._archivos(),
-                           headers={"X-Entrenamiento-Token": gestos_api.TOKEN, "X-Forwarded-For": "203.0.113.9"})
-        self.assertEqual(tunel.status_code, 403)
+    def test_el_token_solo_llega_con_sesion_del_admin(self):
+        sin_sesion = self.client.get("/entrenar", follow_redirects=False)
+        self.assertEqual((sin_sesion.status_code, sin_sesion.headers["location"]), (303, "/admin/login?siguiente=/entrenar"))
+        self.entrar("cocina")
+        self.assertEqual(self.client.get("/entrenar").status_code, 403)  # la red de gestos es del administrador
+        self.entrar("admin")
+        self.assertIn(gestos_api.TOKEN, self.client.get("/entrenar").text)
+        # Con sesión, pero pedida desde otro sitio: la página no entrega el token.
+        self.assertNotIn(gestos_api.TOKEN, self.client.get("/entrenar", headers={"Origin": "https://otro-sitio.example"}).text)
 
     def test_guardar_y_consultar_el_modelo(self):
         os.environ["APPRESSO_ENTRENAMIENTO"] = "1"
@@ -270,7 +289,21 @@ class ModeloGestosTest(unittest.TestCase):
         self.assertEqual(sin_manifiesto.json()["motivo"], "MODELO_INVALIDO")
         self.assertFalse((gestos_api.MODELO_DIR / "model.json").exists())
 
+    def test_cocina_tiene_el_token_pero_no_toca_la_red_ni_las_muestras(self):
+        gestos_api.MUESTRAS.parent.mkdir(parents=True)
+        gestos_api.MUESTRAS.write_text(json.dumps({"clases": [], "muestras": []}))
+        self.entrar("cocina")
+        token = re.search(r'name="token" value="([^"]+)"', self.client.get("/cocina").text).group(1)
+        cabecera = {"X-Entrenamiento-Token": token}
+        self.assertEqual(self.client.get("/api/gestos/muestras", headers=cabecera).status_code, 403)
+        self.assertEqual(self.client.delete("/api/gestos/muestras", headers=cabecera).status_code, 403)
+        self.assertEqual(self._guardar(**cabecera).status_code, 403)
+        self.assertTrue(gestos_api.MUESTRAS.exists())
+        self.entrar("admin")
+        self.assertEqual(self.client.get("/api/gestos/muestras", headers=cabecera).status_code, 200)
+
     def test_pagina_de_entrenamiento(self):
+        self.entrar("admin")
         html = self.client.get("/entrenar").text
         self.assertEqual(html.count('class="clase"'), len(paginas.CLASES_GESTOS))
         self.assertIn('data-minimo="30"', html)
@@ -306,13 +339,12 @@ class ModeloGestosTest(unittest.TestCase):
         self.assertEqual(self.client.get("/api/gestos/muestras", headers=token).status_code, 404)
 
 
-class Ml5PaginaTest(unittest.TestCase):
-    """Submódulo /gestos/ml5: responde las preguntas de la exposición dentro del módulo de gestos."""
+class Ml5PaginaTest(_ConBaseTemporal):
+    """Submódulo /gestos/ml5: responde las preguntas de la exposición (herramientas del administrador)."""
 
     def setUp(self):
-        app = FastAPI()
-        app.include_router(paginas.router)
-        self.client = TestClient(app)
+        super().setUp()
+        self.entrar("admin")
 
     def test_responde_cada_pregunta(self):
         respuesta = self.client.get("/gestos/ml5")
@@ -330,13 +362,12 @@ class Ml5PaginaTest(unittest.TestCase):
         self.assertIn("3.2 KB", html)
 
 
-class ProyectoPaginaTest(unittest.TestCase):
-    """/proyecto: presentación del proyecto final junto al submódulo ml5.js."""
+class ProyectoPaginaTest(_ConBaseTemporal):
+    """/proyecto: presentación del proyecto final (herramientas del administrador)."""
 
     def setUp(self):
-        app = FastAPI()
-        app.include_router(paginas.router)
-        self.client = TestClient(app)
+        super().setUp()
+        self.entrar("admin")
 
     def test_tiene_todas_las_partes(self):
         respuesta = self.client.get("/proyecto")

@@ -50,6 +50,10 @@ class AlgorithmsTest(unittest.TestCase):
 
 
 class LaboratorioTest(_ConBaseTemporal):
+    def setUp(self):
+        super().setUp()
+        self.entrar("admin")  # el laboratorio es una herramienta del administrador
+
     def test_la_tabla_muestra_cada_n_hasta_el_elegido(self):
         html = self.client.post("/laboratorio", data={"size": "1000"}).text
         for n in (10, 100, 1000):

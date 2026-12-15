@@ -48,9 +48,14 @@
     <table>
       <tr><th>Dónde</th><th>Qué se guarda</th><th>Para qué</th></tr>
       <tr><td>Pedido</td><td>Nombre, productos, notas y, si es a domicilio, el barrio</td><td>Preparar y entregar el pedido, y el historial del cliente</td></tr>
-      <tr><td>Pasarela de pagos</td><td>Nombre, correo, cédula, valor y método de pago</td><td>Simular el pago y detectar fraude. <strong>Es un proyecto académico: no se cobra dinero real y no debes ingresar datos reales.</strong></td></tr>
+      <tr><td>Domicilio</td><td>El punto que marcas en el mapa y la dirección que escribes</td><td>Elegir la sede que te atiende,
+        calcular el tiempo y entregar el pedido. Para mostrar el mapa y buscar direcciones tu navegador consulta a
+        OpenStreetMap, su buscador Nominatim y, si eliges esas capas, los mapas de Esri; la ubicación y la dirección se guardan ocultas (***) en el registro técnico.</td></tr>
+      <tr><td>Pago del pedido</td><td>Lo procesa <strong>Wompi</strong> (Bancolombia) en su propia página: tu número de Nequi, tu tarjeta o tu banco
+        los escribes allá y Appresso nunca los ve ni los guarda. Guardamos la referencia del pago, el medio y su estado.</td><td>Confirmar que pagaste y emitir la factura</td></tr>
+      <tr><td>Pasarela del proyecto (API académica)</td><td>Nombre, correo, cédula, valor y método de pago de las transacciones de prueba</td><td>Probar la detección de fraude. No se cobra dinero real.</td></tr>
       <tr><td>Registro técnico (/logs)</td><td>Cada petición: ruta, hora, IP y respuesta. La clave de pago, los tokens y la cédula se guardan ocultos (***)</td><td>Revisar errores y el tráfico que llega a la app</td></tr>
-      <tr><td>Cookie <code>appresso_served_by</code></td><td>El nombre del cajero, solo si lo escribe al tomar un pedido (dura 30 días)</td><td>No tener que escribirlo en cada pedido</td></tr>
+      <tr><td>Cookie <code>appresso_sesion</code></td><td>Solo para el personal: una clave al azar mientras tiene la sesión abierta (12 horas)</td><td>Saber qué empleado está trabajando y qué puede ver</td></tr>
       <tr><td>Tu navegador</td><td>Que ya viste este aviso</td><td>No mostrártelo en cada página</td></tr>
     </table>
   </section>

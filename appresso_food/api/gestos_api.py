@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Request
 
+from appresso_food.api import auth
 from appresso_food.api.api_helpers import error_response
 from appresso_food.web import BASE_DIR, STATIC_DIR
 
@@ -24,25 +25,16 @@ router = APIRouter()
 
 MODELO_DIR = STATIC_DIR / "modelos" / "gestos"
 MUESTRAS = BASE_DIR / "datos_privados" / "muestras_gestos.json"
-LOCALES = {"127.0.0.1", "::1", "localhost"}
-CABECERAS_PROXY = ("x-forwarded-for", "forwarded", "x-real-ip", "x-forwarded-host", "x-forwarded-proto", "via",
-                   "cf-connecting-ip", "true-client-ip")
 # ======================================================================
-# [EXPOSICIÓN] TOKEN DE SESIÓN DEL EQUIPO DEL LOCAL
-# Nuevo en cada arranque del servidor. Solo se entrega a quien abre la página
-# en el mismo equipo (no por ngrok). Protege /entrenar y los botones de Cocina.
+# [EXPOSICIÓN] TOKEN DEL EQUIPO
+# Nuevo en cada arranque del servidor. Solo se entrega en las páginas a quien
+# inició sesión con una cuenta del equipo (api/auth.py) y desde este mismo
+# sitio. Protege /entrenar, los botones de Cocina y anular facturas.
 # ======================================================================
 TOKEN = secrets.token_urlsafe(24)  # nuevo en cada arranque del servidor
 MAX_BYTES = 5_000_000
 # Los nombres que ml5 usa al cargar: model.json apunta a model.weights.bin y lee model_meta.json.
 ARCHIVOS_JSON = ("model.json", "model_meta.json")
-
-
-def _directo_y_local(request: Request) -> bool:
-    sin_proxy = not any(h in request.headers for h in CABECERAS_PROXY)
-    # El Host también debe ser local: una página que hace DNS rebinding a 127.0.0.1 llega con su propio dominio.
-    host_local = request.url.hostname in LOCALES
-    return sin_proxy and host_local and request.client is not None and request.client.host in LOCALES
 
 
 def _mismo_sitio(request: Request) -> bool:
@@ -53,8 +45,9 @@ def _mismo_sitio(request: Request) -> bool:
 
 
 def token_para(request: Request) -> Optional[str]:
-    """El token para /entrenar, o None si quien la pide no puede guardar modelos."""
-    permitido = _directo_y_local(request) or os.getenv("APPRESSO_ENTRENAMIENTO") == "1"
+    """El token del equipo (cocina, entrenar, anular), o None. Lo recibe quien inició sesión con una cuenta del equipo;
+    APPRESSO_ENTRENAMIENTO=1 lo da a todos (solo para desarrollo y pruebas)."""
+    permitido = auth.usuario(request) is not None or os.getenv("APPRESSO_ENTRENAMIENTO") == "1"
     return TOKEN if permitido and _mismo_sitio(request) else None
 
 
@@ -69,7 +62,10 @@ def token_valido(request: Request, recibido: str) -> bool:
 
 
 def _autorizado(request: Request) -> bool:
-    return token_valido(request, request.headers.get("x-entrenamiento-token", ""))
+    # El token lo reciben todas las cuentas del equipo (cocina lo usa); guardar la red y leer o borrar las muestras de
+    # manos es solo del administrador.
+    rol_ok = auth.permite(request, "herramientas") or os.getenv("APPRESSO_ENTRENAMIENTO") == "1"
+    return rol_ok and token_valido(request, request.headers.get("x-entrenamiento-token", ""))
 
 
 def _escribir(destino, datos: bytes):

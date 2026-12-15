@@ -33,6 +33,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 MAX_BODY_CHARS = 4000
 IGNORED_PREFIXES = ("/static/",)
+# Lo único que /api/logs/http entrega sin sesión de administrador. Es una lista de lo permitido: el resto de la app
+# (pedidos, pagos, domicilios, cuentas, facturas) trae datos de clientes y del negocio aunque se oculten campos sueltos.
+RUTAS_PUBLICAS = ("/api/transactions", "/api/transacciones", "/transacciones", "/api/productos", "/api/hash/", "/api/totales")
 IGNORED_PATHS = {"/favicon.ico", "/api/logs/http"}  # la propia página de logs consulta esta ruta cada 2 s
 POLLING_PAGES = {"/antifraude", "/transacciones", "/logs"}
 
@@ -50,6 +53,7 @@ CLIENTS = [
     ("powershell", "PowerShell"), ("axios", "axios"), ("node", "Node.js"), ("mozilla", "Navegador"),
 ]
 
+from appresso_food.api import auth
 from appresso_food.web import templates
 router = APIRouter()
 logger = logging.getLogger("appresso.http")
@@ -90,13 +94,15 @@ def _origin(host: str, forwarded: bool) -> str:
 # /logs es público (también por ngrok): la clave de pago y los tokens no se guardan, o cualquiera podría usarlos;
 # la cédula tampoco, porque es un dato personal. Se compara el nombre del campo sin mayúsculas, tildes ni signos
 # ("Cédula", "pedido-token" y "c%C3%A9dula" cuentan igual).
-_SENSIBLES = {"clave", "token", "pedidotoken", "cedula"}
+_SENSIBLES = {"clave", "token", "pedidotoken", "tokenequipo", "cedula", "direccion", "lat", "lng", "contrasena", "password",
+              "email", "customeremail", "phonenumber", "legalid", "fullname", "checksum"}
 # Respaldo para lo que no se puede leer como JSON o formulario (un cuerpo cortado, multipart): por nombre, sin
 # importar mayúsculas, y aunque el valor quede sin cerrar por el corte.
-_SECRETOS = r"clave|token|pedido_token|c[eé]dula"
+_SECRETOS = (r"clave|token|pedido_token|token_equipo|c[eé]dula|direcci[oó]n|lat|lng|contrase[nñ]a|password"
+             r"|e-?mail|customer_email|phone_number|legal_id|full_name|checksum")  # mismos nombres que _SENSIBLES
 _SECRETO_TEXTO_JSON = re.compile(rf'"({_SECRETOS})"(\s*:\s*)(?:"(?:[^"\\]|\\.)*(?:"|$)|-?\d[\d.eE+-]*)', re.I)
 _SECRETO_MULTIPART = re.compile(rf'(name="(?:{_SECRETOS})"\r?\n\r?\n)[^\r\n]*', re.I)
-_SECRETO_PAR = re.compile(r'(?<![\w-])(clave|token|pedido[_-]?token|c[eé]dula)=[^&\s"]*', re.I)
+_SECRETO_PAR = re.compile(rf'(?<![\w-])({_SECRETOS}|pedido-token)=[^&\s"]*', re.I)
 
 
 def _sensible(nombre) -> bool:
@@ -283,6 +289,9 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException) 
         allowed = (exc.headers or {}).get("Allow", "")
         detail = f"La ruta {path} existe pero no acepta {method}. Métodos permitidos: {allowed}."
     message = detail if isinstance(detail, str) else STATUS_TEXT.get(status, "Error")
+    if status == 403 and not path.startswith("/api") and "text/html" in request.headers.get("accept", ""):
+        # Alguien del equipo abrió en el navegador una sección que no es de su rol: página, no JSON.
+        return templates.TemplateResponse("sin_permiso.html", {"request": request, "mensaje": message}, status_code=403)
     body = {"ok": False, "motivo": STATUS_CODE.get(status, f"HTTP_{status}"), "mensaje": message, "detail": detail, "request_id": _request_id(request)}
     return JSONResponse(body, status_code=status, headers=exc.headers)
 
@@ -314,7 +323,7 @@ def install(app: FastAPI, log_path: Path) -> None:
 
 
 # ---------------------------------------------------------------- rutas
-@router.get("/logs")
+@router.get("/logs", dependencies=[auth.requiere("herramientas")])
 def logs_page(request: Request):
     """Página de logs en vivo: cada petición, qué envió, qué respondió la app y por qué."""
     return templates.TemplateResponse("logs.html", {"request": request})
@@ -323,12 +332,10 @@ def logs_page(request: Request):
 @router.get("/api/logs/http")
 def http_logs(request: Request, desde: int = 0, limit: int = 200, automaticas: bool = False):
     """Peticiones HTTP recientes, la más nueva primero. `desde` = último número recibido, para traer solo las nuevas."""
-    from appresso_food.api.gestos_api import token_para  # aquí: gestos_api se carga después que este módulo
-
     with _lock:
         entries = list(_requests) + (list(_polling) if automaticas else [])
         last = max((e["n"] for e in itertools.chain(_requests, _polling)), default=0)
+    if not auth.permite(request, "herramientas"):  # la traza muestra rutas y código internos: solo el admin (siguen en logs/http.log)
+        entries = [{**e, "traza": None} for e in entries if e["ruta"].startswith(RUTAS_PUBLICAS)]
     entries = sorted((e for e in entries if e["n"] > desde), key=lambda e: e["n"], reverse=True)[: max(1, min(limit, 1000))]
-    if not token_para(request):  # la traza muestra rutas y código internos: solo para el equipo del local (siguen en logs/http.log)
-        entries = [{**e, "traza": None} for e in entries]
     return {"ultimo": last, "peticiones": entries, "url_publica": _state["url_publica"], "archivo": _state["archivo"]}

@@ -16,6 +16,7 @@ from typing import Optional
 from fastapi import APIRouter
 
 from appresso_food.antifraude import fraud_routes
+from appresso_food.api import auth
 from appresso_food.nucleo import storage
 
 router = APIRouter()
@@ -42,7 +43,7 @@ def _firma(txn: dict) -> int:
     return 1 if txn.get("hash_origen") == "CLIENTE_VERIFICADO" else 0
 
 
-@router.get("/api/ia/operaciones")
+@router.get("/api/ia/operaciones", dependencies=[auth.requiere("herramientas")])
 def operations_dataset():
     try:
         txns = fraud_routes.get_service().repo.list_transactions(None, None, MAX_OPERACIONES)
@@ -69,7 +70,7 @@ def operations_dataset():
     return {"ok": True, "operaciones": operaciones, "fraudulentas": sum(o["fraudulenta"] for o in operaciones)}
 
 
-@router.get("/api/ia/demanda")
+@router.get("/api/ia/demanda", dependencies=[auth.requiere("herramientas")])
 def demand_series():
     """Unidades por día. Con menos de 14 días con ventas, también va un histórico simulado de 90 días (marcado así)."""
     reales = storage.daily_totals()

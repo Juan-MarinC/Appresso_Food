@@ -34,20 +34,62 @@
         {% endif %}
         <p class="subtitle">
             Recibimos tu pedido
-            <strong>{{ 'a domicilio' if order.channel == 'domicilio' else 'para llevar' if order.para_llevar else 'para comer aquí' }}</strong>.
+            <strong>{{ 'a domicilio' if order.channel == 'domicilio' else 'para recoger' if order.recoger_a else 'para llevar' if order.para_llevar else 'para comer aquí' }}</strong>.
         </p>
-        {% if order.notas %}<p class="subtitle" id="notas-cocina">Para cocina: <strong>{{ order.notas }}</strong></p>{% endif %}
+        {% if order.recoger_a %}
+        <div class="route-info" id="recoger">
+            <h3>Recógelo en {{ order.sede }}</h3>
+            <p>Pasa a las <strong>{{ order.recoger_a[11:16] }}</strong>{% if sede_info %} · {{ sede_info.direccion }} (abierta de {{ sede_info.abre }} a {{ sede_info.cierra }}){% endif %}.</p>
+            <p>Muestra tu turno <strong>#{{ order.order_id }}</strong> en el mostrador.</p>
+        </div>
+        {% endif %}
+        {% set listo = order.status == 'Entregado' %}
+        {% set por_pagar = order.status == 'Pendiente de pago' %}
+        {% if order.status == 'Cancelado' %}
+        <div class="warning-banner" id="cancelado">Este pedido se canceló porque no se pagó a tiempo. Puedes <a href="/">hacer uno nuevo</a>.</div>
+        {% endif %}
         {% set a_pagar = factura.total if factura else order.total %}
+        {% if por_pagar %}
+        <section class="pagar-ahora" id="pagar-ahora" aria-labelledby="pagar-ahora-titulo">
+            <h2 id="pagar-ahora-titulo">Falta un paso: paga tu pedido</h2>
+            <p>Lo empezamos a preparar en cuanto se confirme el pago.</p>
+            {% if wompi %}
+            <form method="post" action="/pagar/{{ order.order_id }}/wompi">
+                <input type="hidden" name="clave" value="{{ order.pay_key }}">
+                <button type="submit" class="primary-btn" id="pagar">Pagar {{ a_pagar|pesos }} con Wompi</button>
+            </form>
+            <p class="subtitle">Nequi, tarjeta, PSE, Botón Bancolombia o Daviplata, en la página segura de Wompi.</p>
+            {% else %}
+            <a class="primary-btn" id="pagar" href="/pagar/{{ order.order_id }}?clave={{ order.pay_key }}">Pagar {{ a_pagar|pesos }}</a>
+            {% endif %}
+            {% if order.channel != 'domicilio' %}<p class="subtitle">¿Prefieres pagar en caja? Muestra tu turno <strong>#{{ order.order_id }}</strong> en el mostrador.</p>{% endif %}
+        </section>
+        {% endif %}
+        <section class="seguimiento" id="seguimiento" aria-labelledby="seguimiento-titulo">
+            <h3 id="seguimiento-titulo">Estado de tu pedido</h3>
+            <ol class="seguimiento__pasos">
+                <li class="{{ 'actual' if por_pagar else 'hecho' }}">{{ 'Pago pendiente' if por_pagar else 'Pagado y recibido' if order.paid_txn else 'Recibido' }}</li>
+                <li class="{{ 'hecho' if listo else '' if por_pagar else 'actual' }}">En preparación</li>
+                <li class="{{ 'hecho' if listo else '' }}">{{ 'En camino' if order.channel == 'domicilio' else 'Entregado' }}</li>
+            </ol>
+            {% set enlace = request.base_url ~ 'pedidos/' ~ order.order_id ~ '?clave=' ~ order.pay_key %}
+            <p class="subtitle">Guarda este enlace para volver a ver el estado de tu pedido (es privado: no lo compartas).</p>
+            <div class="seguimiento__enlace">
+                <input type="text" value="{{ enlace }}" readonly aria-label="Enlace para seguir tu pedido" id="seguimiento-url">
+                <button type="button" class="button secondary" onclick="navigator.clipboard && navigator.clipboard.writeText(document.getElementById('seguimiento-url').value).then(() => { this.textContent = 'Copiado'; })">Copiar</button>
+            </div>
+        </section>
+        {% if order.notas %}<p class="subtitle" id="notas-cocina">Para cocina: <strong>{{ order.notas }}</strong></p>{% endif %}
         {% if order.paid_txn %}
-        <p class="subtitle" id="pagado">✅ Pagado con la transacción <strong>{{ order.paid_txn }}</strong>.</p>
+        <p class="subtitle" id="pagado">✅ Pago aprobado · referencia <strong>{{ order.paid_txn }}</strong>.</p>
         <form class="comprobante" id="comprobante" data-pedido="{{ order.order_id }}" data-clave="{{ order.pay_key }}">
             <label for="comprobante-archivo">Adjuntar comprobante de pago (PNG, JPG o PDF, máx. 2 MB)</label>
             <input type="file" id="comprobante-archivo" accept=".png,.jpg,.jpeg,.pdf" required>
             <button type="submit" class="button secondary">Adjuntar</button>
             <p class="subtitle" id="comprobante-estado" aria-live="polite"></p>
         </form>
-        {% else %}
-        <a class="boton" id="pagar" href="/transacciones?pedido={{ order.order_id }}&valor={{ a_pagar|int }}&clave={{ order.pay_key }}">Pagar {{ a_pagar|pesos }}</a>
+        {% elif not por_pagar %}
+        <a class="boton" id="pagar" href="/pagar/{{ order.order_id }}?clave={{ order.pay_key }}">Pagar {{ a_pagar|pesos }}</a>
         {% endif %}
 
         <table>
@@ -69,14 +111,19 @@
         {% if order.channel == 'domicilio' %}
         <div class="route-info">
             <h3>Ruta de entrega</h3>
-            <p class="route-path">{{ order.route | join(' &rarr; ') | safe }}</p>
+            {% if order.sede %}
+            <p>Te atiende <strong>{{ order.sede }}</strong> · entrega en <strong>{{ order.direccion }}</strong></p>
+            {% set camino = order.eta_minutes|round|int %}
+            <p>Distancia: <strong>{{ "%.1f"|format(order.distance_km) }} km</strong> &middot; Llega en
+               <strong>~{{ preparacion_min + camino }} min</strong> ({{ preparacion_min }} de preparación + {{ camino }} en camino)</p>
+            {% else %}
             <p>Distancia: <strong>{{ "%.1f"|format(order.distance_km) }} km</strong> &middot; Tiempo estimado: <strong>{{ "%.0f"|format(order.eta_minutes) }} min</strong></p>
+            {% endif %}
         </div>
         {% endif %}
 
         <div class="actions">
             <a class="button" href="/">Hacer otro pedido</a>
-            <a class="button secondary" href="/clientes/{{ order.client }}">Mis pedidos</a>
         </div>
     </div>
 {% endblock %}

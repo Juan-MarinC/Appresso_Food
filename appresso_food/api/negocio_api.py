@@ -11,7 +11,7 @@ from typing import Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 
-from appresso_food.api import gestos_api
+from appresso_food.api import auth, gestos_api
 from appresso_food.api.api_helpers import error_response, json_body, read_json_object
 from appresso_food.nucleo import facturacion, seed_data, storage
 from appresso_food.nucleo.limpieza import clave, nombre_propio, normalizar_texto, reporte_calidad
@@ -20,20 +20,19 @@ router = APIRouter()
 
 ROLES = ("admin", "cajero", "cocina", "repartidor", "cliente")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[a-z]{2,}$", re.I)
-USUARIOS_SEMBRADOS = {email for _, email, _ in seed_data.USERS}
 # Renombrar una categoría arrastra a sus productos: las del menú solo se editan o borran desde el equipo del local.
 CATEGORIAS_MENU = {clave(categoria) for _, categoria, _ in seed_data.PRODUCTS}
 
 
 # --- Calidad e integridad ----------------------------------------------------------------------
 
-@router.get("/api/calidad")
+@router.get("/api/calidad", dependencies=[auth.requiere("panel")])
 def quality_report():
     """Duplicados, precios inválidos, categorías inconsistentes, clientes repetidos y stock negativo."""
     return reporte_calidad(storage.get_products(), storage.get_all_orders(), storage.get_ingredients())
 
 
-@router.get("/api/integridad")
+@router.get("/api/integridad", dependencies=[auth.requiere("panel")])
 def integrity():
     """Recorre las cadenas de hashes de facturas y pagos y revisa los comprobantes guardados."""
     estado = facturacion.integridad()
@@ -80,7 +79,7 @@ def list_categories():
     return [_categoria_publica(c) for c in storage.get_categories()]
 
 
-@router.post("/api/categorias", status_code=201, openapi_extra=json_body({"nombre": "Postres", "descripcion": "Dulces"}))
+@router.post("/api/categorias", dependencies=[auth.requiere("administracion")], status_code=201, openapi_extra=json_body({"nombre": "Postres", "descripcion": "Dulces"}))
 async def create_category(request: Request):
     datos, error = await _leer_categoria(request)
     if error:
@@ -93,12 +92,12 @@ async def create_category(request: Request):
 
 
 def _categoria_protegida(fila, request: Request):
-    if clave(fila[1]) in CATEGORIAS_MENU and not gestos_api._directo_y_local(request):
+    if clave(fila[1]) in CATEGORIAS_MENU and not auth.permite(request, "administracion"):
         return error_response(403, "CATEGORIA_PROTEGIDA", f"'{fila[1]}' es una categoría del menú del local y no se modifica por la API pública. Cree su propia categoría con POST /api/categorias.")
     return None
 
 
-@router.put("/api/categorias/{categoria_id}", openapi_extra=json_body({"nombre": "Postres", "descripcion": "Dulces"}))
+@router.put("/api/categorias/{categoria_id}", dependencies=[auth.requiere("administracion")], openapi_extra=json_body({"nombre": "Postres", "descripcion": "Dulces"}))
 async def update_category(categoria_id: int, request: Request):
     actual = _buscar_categoria(categoria_id)
     bloqueo = _categoria_protegida(actual, request)
@@ -115,7 +114,7 @@ async def update_category(categoria_id: int, request: Request):
             "categoria": _categoria_publica(_buscar_categoria(categoria_id))}
 
 
-@router.delete("/api/categorias/{categoria_id}")
+@router.delete("/api/categorias/{categoria_id}", dependencies=[auth.requiere("administracion")])
 def delete_category(categoria_id: int, request: Request):
     actual = _buscar_categoria(categoria_id)
     bloqueo = _categoria_protegida(actual, request)
@@ -129,13 +128,11 @@ def delete_category(categoria_id: int, request: Request):
 
 # --- Usuarios con roles ------------------------------------------------------------------------
 
-def _usuario_publico(fila, request: Request) -> dict:
-    """Por la URL pública el correo va enmascarado (an***@correo.com): es un dato personal."""
-    email = fila[2]
-    if not gestos_api._directo_y_local(request):
-        usuario, _, dominio = email.partition("@")
-        email = f"{usuario[:2]}***@{dominio}"
-    return {"id": fila[0], "nombre": fila[1], "email": email, "rol": fila[3], "activo": bool(fila[4]), "creado": fila[5]}
+def _usuario_publico(fila) -> dict:
+    """Lo que ve el administrador de una cuenta: nunca el hash, solo si ya tiene contraseña para entrar."""
+    acceso = storage.user_for_login(fila[2])
+    return {"id": fila[0], "nombre": fila[1], "email": fila[2], "rol": fila[3], "activo": bool(fila[4]), "creado": fila[5],
+            "con_contrasena": bool(acceso and acceso[5])}
 
 
 def _buscar_usuario(usuario_id: int):
@@ -172,9 +169,11 @@ def _validar_usuario(data: dict, base: Optional[dict] = None):
     return datos, errores
 
 
-def _proteger_sembrado(fila, request: Request):
-    if fila[2] in USUARIOS_SEMBRADOS and not gestos_api._directo_y_local(request):
-        return error_response(403, "USUARIO_PROTEGIDO", f"{fila[1]} es del equipo del local y no se modifica por la API pública. Cree su propio usuario con POST /api/usuarios.")
+def _proteger_propia_cuenta(usuario_id: int, request: Request, datos: Optional[dict] = None):
+    """Un administrador no se quita a sí mismo el acceso (borrarse, desactivarse o cambiarse de rol): quedaría fuera."""
+    yo = auth.usuario(request)
+    if yo and yo["id"] == usuario_id and (datos is None or datos["rol"] != "admin" or not datos["activo"]):
+        return error_response(409, "PROPIA_CUENTA", "No puede quitarse a sí mismo el acceso de administrador; pídaselo a otro administrador.")
     return None
 
 
@@ -192,36 +191,38 @@ def _guardar_usuario(usuario_id: Optional[int], datos: dict):
 EJEMPLO_USUARIO = {"nombre": "Ana López", "email": "ana@correo.com", "rol": "cajero", "activo": True}
 
 
-@router.get("/api/usuarios")
+@router.get("/api/usuarios", dependencies=[auth.requiere("administracion")])
 def list_users(request: Request, rol: Optional[str] = None):
-    usuarios = [_usuario_publico(u, request) for u in storage.get_users()]
+    usuarios = [_usuario_publico(u) for u in storage.get_users()]
     return [u for u in usuarios if not rol or u["rol"] == rol]
 
 
-@router.get("/api/usuarios/{usuario_id}")
+@router.get("/api/usuarios/{usuario_id}", dependencies=[auth.requiere("administracion")])
 def get_user(usuario_id: int, request: Request):
-    return _usuario_publico(_buscar_usuario(usuario_id), request)
+    return _usuario_publico(_buscar_usuario(usuario_id))
 
 
-@router.post("/api/usuarios", status_code=201, openapi_extra=json_body(EJEMPLO_USUARIO))
+@router.post("/api/usuarios", dependencies=[auth.requiere("administracion")], status_code=201, openapi_extra=json_body(EJEMPLO_USUARIO))
 async def create_user(request: Request):
     data, error = await read_json_object(request)
     if error:
         return error
     datos, errores = _validar_usuario(data)
+    contrasena = str(data.get("contrasena") or "")
+    if contrasena and auth.problema_contrasena(contrasena):
+        errores.append(auth.problema_contrasena(contrasena))
     if errores:
         return error_response(422, "DATOS_INVALIDOS", "; ".join(errores), formato_esperado=EJEMPLO_USUARIO | {"roles": ROLES})
     nuevo, error = _guardar_usuario(None, datos)
     if error:
         return error
-    return {"ok": True, "mensaje": f"Usuario creado con id {nuevo}.", "usuario": _usuario_publico(_buscar_usuario(nuevo), request)}
+    if contrasena:
+        storage.set_password(nuevo, auth.cifrar(contrasena))
+    return {"ok": True, "mensaje": f"Usuario creado con id {nuevo}.", "usuario": _usuario_publico(_buscar_usuario(nuevo))}
 
 
 async def _modificar_usuario(usuario_id: int, request: Request, parcial: bool):
     actual = _buscar_usuario(usuario_id)
-    bloqueo = _proteger_sembrado(actual, request)
-    if bloqueo:
-        return bloqueo
     data, error = await read_json_object(request)
     if error:
         return error
@@ -229,40 +230,59 @@ async def _modificar_usuario(usuario_id: int, request: Request, parcial: bool):
     datos, errores = _validar_usuario(data, base)
     if errores:
         return error_response(422, "DATOS_INVALIDOS", "; ".join(errores), formato_esperado=EJEMPLO_USUARIO | {"roles": ROLES})
+    bloqueo = _proteger_propia_cuenta(usuario_id, request, datos)
+    if bloqueo:
+        return bloqueo
     _, error = _guardar_usuario(usuario_id, datos)
     if error:
         return error
-    return {"ok": True, "mensaje": f"Usuario {usuario_id} actualizado.", "usuario": _usuario_publico(_buscar_usuario(usuario_id), request)}
+    return {"ok": True, "mensaje": f"Usuario {usuario_id} actualizado.", "usuario": _usuario_publico(_buscar_usuario(usuario_id))}
 
 
-@router.put("/api/usuarios/{usuario_id}", openapi_extra=json_body(EJEMPLO_USUARIO))
+@router.put("/api/usuarios/{usuario_id}", dependencies=[auth.requiere("administracion")], openapi_extra=json_body(EJEMPLO_USUARIO))
 async def replace_user(usuario_id: int, request: Request):
     return await _modificar_usuario(usuario_id, request, parcial=False)
 
 
-@router.patch("/api/usuarios/{usuario_id}", openapi_extra=json_body({"rol": "cocina"}))
+@router.patch("/api/usuarios/{usuario_id}", dependencies=[auth.requiere("administracion")], openapi_extra=json_body({"rol": "cocina"}))
 async def patch_user(usuario_id: int, request: Request):
     return await _modificar_usuario(usuario_id, request, parcial=True)
 
 
-@router.delete("/api/usuarios/{usuario_id}")
+@router.delete("/api/usuarios/{usuario_id}", dependencies=[auth.requiere("administracion")])
 def delete_user(usuario_id: int, request: Request):
     actual = _buscar_usuario(usuario_id)
-    bloqueo = _proteger_sembrado(actual, request)
+    bloqueo = _proteger_propia_cuenta(usuario_id, request)
     if bloqueo:
         return bloqueo
     storage.delete_user(usuario_id)
     return {"ok": True, "mensaje": f"Usuario {actual[1]} eliminado."}
 
 
+@router.post("/api/usuarios/{usuario_id}/contrasena", dependencies=[auth.requiere("administracion")],
+             openapi_extra=json_body({"contrasena": "una-contraseña-larga-1"}))
+async def set_user_password(usuario_id: int, request: Request):
+    """Asigna o cambia la contraseña de una cuenta del equipo; cierra las sesiones que tenía abiertas."""
+    actual = _buscar_usuario(usuario_id)
+    data, error = await read_json_object(request)
+    if error:
+        return error
+    contrasena = str(data.get("contrasena") or "")
+    problema = auth.problema_contrasena(contrasena)
+    if problema:
+        return error_response(422, "CONTRASENA_DEBIL", problema)
+    storage.set_password(usuario_id, auth.cifrar(contrasena))
+    return {"ok": True, "mensaje": f"Contraseña de {actual[1]} guardada; sus sesiones abiertas se cerraron."}
+
+
 # --- Facturas, pagos y comprobantes ------------------------------------------------------------
 
-@router.get("/api/facturas")
+@router.get("/api/facturas", dependencies=[auth.requiere("facturas")])
 def list_invoices():
     return facturacion.con_estado(storage.get_invoices())
 
 
-@router.get("/api/facturas/{numero}")
+@router.get("/api/facturas/{numero}", dependencies=[auth.requiere("facturas")])
 def get_invoice(numero: str):
     factura = next((f for f in list_invoices() if f["number"] == numero.upper()), None)
     if factura is None:
@@ -270,7 +290,7 @@ def get_invoice(numero: str):
     return factura
 
 
-@router.post("/api/facturas/{numero}/anular", openapi_extra=json_body({"motivo": "El cliente canceló", "token": "token del equipo"}))
+@router.post("/api/facturas/{numero}/anular", dependencies=[auth.requiere("facturas")], openapi_extra=json_body({"motivo": "El cliente canceló", "token": "token del equipo"}))
 async def annul_invoice(numero: str, request: Request):
     """Anular es sensible (es como se esconde un fraude): solo con el token del equipo, como atender en cocina."""
     data, error = await read_json_object(request)
@@ -285,7 +305,7 @@ async def annul_invoice(numero: str, request: Request):
     return {"ok": True, "mensaje": f"Factura {numero.upper()} anulada con la nota crédito {nota['number']}.", "nota_credito": nota}
 
 
-@router.get("/api/pagos")
+@router.get("/api/pagos", dependencies=[auth.requiere("facturas")])
 def list_payments():
     return storage.get_payments()
 

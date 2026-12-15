@@ -10,7 +10,7 @@ from pymongo.errors import ConnectionFailure
 
 from appresso_food import paginas
 from appresso_food.antifraude import fraud_routes
-from appresso_food.api import capacitacion_api, compat, gestos_api, http_log, ia_api, negocio_api, productos_api
+from appresso_food.api import auth, capacitacion_api, compat, gestos_api, http_log, ia_api, negocio_api, productos_api
 from appresso_food.nucleo import runtime, storage
 from appresso_food.web import BASE_DIR, STATIC_DIR
 
@@ -18,6 +18,7 @@ app = FastAPI(title="Appresso Food")
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 app.include_router(paginas.router)
+app.include_router(auth.router)  # versión administrador: /admin/login, /admin y /admin/salir
 app.include_router(fraud_routes.router)
 app.include_router(productos_api.router)
 app.include_router(capacitacion_api.router)
@@ -32,6 +33,7 @@ app.add_exception_handler(ConnectionFailure, fraud_routes.mongo_unavailable_hand
 @app.on_event("startup")
 async def startup_event():
     storage.init_db()
+    auth.crear_admin_inicial()
     runtime.init_runtime()
     fraud_routes.init_fraud()  # si MongoDB no está disponible, el resto de la app sigue funcionando
 

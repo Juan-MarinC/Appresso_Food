@@ -18,19 +18,20 @@
 <div class="content-grid">
   <div class="panel">
     <h2>Usuarios</h2>
-    <form id="form-usuario" class="form-admin">
+    <form id="form-usuario" class="form-admin" data-validar>
       <div class="field-group"><label for="u-nombre">Nombre</label><input type="text" id="u-nombre" required maxlength="80" placeholder="Ana López"></div>
       <div class="field-group"><label for="u-email">Correo</label><input type="text" id="u-email" required maxlength="120" placeholder="ana@correo.com" inputmode="email"></div>
       <div class="field-group"><label for="u-rol">Rol</label>
-        <select id="u-rol">{% for rol in ("cajero", "cocina", "repartidor", "admin", "cliente") %}<option value="{{ rol }}">{{ rol }}</option>{% endfor %}</select></div>
+        <select id="u-rol">{% for rol, nombre in (("cajero", "Caja"), ("cocina", "Cocina"), ("repartidor", "Domicilios"), ("admin", "Administrador")) %}<option value="{{ rol }}">{{ nombre }}</option>{% endfor %}</select></div>
+      <div class="field-group"><label for="u-contrasena">Contraseña (mín. 10, letras y números)</label><input type="password" id="u-contrasena" minlength="10" maxlength="200" autocomplete="new-password"></div>
       <button type="submit" class="primary-btn">Crear usuario</button>
     </form>
-    <div class="tabla-scroll"><table><thead><tr><th>Nombre</th><th>Correo</th><th>Rol</th><th>Activo</th><th></th></tr></thead><tbody id="usuarios"></tbody></table></div>
+    <div class="tabla-scroll"><table><thead><tr><th>Nombre</th><th>Correo</th><th>Rol</th><th>Acceso</th><th>Contraseña nueva</th><th></th></tr></thead><tbody id="usuarios"></tbody></table></div>
   </div>
 
   <div class="panel">
     <h2>Categorías</h2>
-    <form id="form-categoria" class="form-admin">
+    <form id="form-categoria" class="form-admin" data-validar>
       <div class="field-group"><label for="c-nombre">Nombre</label><input type="text" id="c-nombre" required maxlength="60" placeholder="Postres"></div>
       <div class="field-group"><label for="c-desc">Descripción (opcional)</label><input type="text" id="c-desc" maxlength="200"></div>
       <button type="submit" class="primary-btn">Crear categoría</button>
@@ -63,7 +64,9 @@
 
   async function cargar() {
     const [usuarios, categorias] = await Promise.all([api("GET", "/api/usuarios"), api("GET", "/api/categorias")]);
-    $("usuarios").innerHTML = usuarios.map((u) => `<tr><td>${esc(u.nombre)}</td><td>${esc(u.email)}</td><td>${esc(u.rol)}</td><td>${u.activo ? "Sí" : "No"}</td>
+    $("usuarios").innerHTML = usuarios.map((u) => `<tr><td>${esc(u.nombre)}</td><td>${esc(u.email)}</td><td>${esc(u.rol)}</td>
+      <td>${!u.activo ? "Inactivo" : u.con_contrasena ? "Puede entrar" : "Sin contraseña"}</td>
+      <td><form class="form-clave" data-validar data-contrasena-usuario="${u.id}" novalidate><input type="password" minlength="10" maxlength="200" required autocomplete="new-password" aria-label="Contraseña nueva para ${esc(u.nombre)}"><button type="submit" class="button secondary">Guardar</button></form></td>
       <td><button type="button" class="button secondary" data-borrar-usuario="${u.id}" aria-label="Eliminar a ${esc(u.nombre)}">Eliminar</button></td></tr>`).join("");
     $("categorias").innerHTML = categorias.map((c) => `<tr><td>${esc(c.nombre)}${c.descripcion ? `<br><small>${esc(c.descripcion)}</small>` : ""}</td><td>${c.productos}</td>
       <td><button type="button" class="button secondary" data-borrar-categoria="${c.id}" aria-label="Eliminar la categoría ${esc(c.nombre)}">Eliminar</button></td></tr>`).join("");
@@ -75,13 +78,19 @@
 
   $("form-usuario").addEventListener("submit", (e) => {
     e.preventDefault();
-    intentar(() => api("POST", "/api/usuarios", { nombre: $("u-nombre").value, email: $("u-email").value, rol: $("u-rol").value }), "Usuario creado.")
+    intentar(() => api("POST", "/api/usuarios", { nombre: $("u-nombre").value, email: $("u-email").value, rol: $("u-rol").value, contrasena: $("u-contrasena").value }), "Usuario creado.")
       .then(() => e.target.reset());
   });
   $("form-categoria").addEventListener("submit", (e) => {
     e.preventDefault();
     intentar(() => api("POST", "/api/categorias", { nombre: $("c-nombre").value, descripcion: $("c-desc").value || null }), "Categoría creada.")
       .then(() => e.target.reset());
+  });
+  document.addEventListener("submit", (e) => {
+    const u = e.target.dataset.contrasenaUsuario;
+    if (!u) return;
+    e.preventDefault();
+    intentar(() => api("POST", `/api/usuarios/${u}/contrasena`, { contrasena: e.target.querySelector("input").value }), "Contraseña guardada.");
   });
   document.addEventListener("click", (e) => {
     const u = e.target.dataset.borrarUsuario, c = e.target.dataset.borrarCategoria;

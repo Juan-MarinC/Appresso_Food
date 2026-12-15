@@ -233,7 +233,6 @@ html.alto-contraste .panel, html.alto-contraste .combo { border: 2px solid #000;
 .kiosko #carrito-vaciar[disabled] { visibility: hidden; }
 .kiosko__equipo { margin: 18px 0 0; text-align: center; font-size: 13px; color: var(--muted); }
 .kiosko__equipo a { color: inherit; }
-.solo-lectores { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .bienvenida__opcion span { font-size: 3rem; line-height: 1; }
 
 /* Inicio del visor: tutorial y cámara */

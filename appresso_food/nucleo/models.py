@@ -8,8 +8,10 @@ from typing import List, Optional
 CHANNEL_LOCAL = "local"
 CHANNEL_DOMICILIO = "domicilio"
 
+STATUS_PENDIENTE_PAGO = "Pendiente de pago"  # pedido del cliente: entra a la cola cuando se paga
 STATUS_SOLICITADO = "Solicitado"
 STATUS_ENTREGADO = "Entregado"
+STATUS_CANCELADO = "Cancelado"  # pedido que nunca se pagó: no se borra, por si llega un pago tardío
 
 
 @dataclass
@@ -18,6 +20,7 @@ class Product:
     name: str
     category: str
     price: float
+    publico: bool = False  # creado sin sesión por la API pública: se puede editar sin sesión, pero no se vende
 
 
 @dataclass
@@ -64,6 +67,12 @@ class Order:
     # Clave que solo recibe quien ve la confirmación: sin ella nadie puede marcar el pedido como pagado.
     pay_key: Optional[str] = field(default_factory=lambda: secrets.token_urlsafe(16))
     paid_txn: Optional[str] = None  # idTxn de la pasarela con que se pagó
+    # Domicilio marcado en el mapa: sede que lo atiende, punto exacto y dirección escrita por el cliente.
+    sede: Optional[str] = None
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+    direccion: Optional[str] = None
+    recoger_a: Optional[str] = None  # recoger en sede: hora en que el cliente pasa (ISO, "2026-12-10T13:45")
 
     def clave_valida(self, clave: str) -> bool:
         """¿Es la clave de la confirmación? Comparación en tiempo constante (no revela cuántos caracteres acertó)."""

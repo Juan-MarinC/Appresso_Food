@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% set pagina = "admin" %}
+{% set area = "admin" %}
+
+{% block titulo %}Equipo - Appresso Food{% endblock %}
+
+{% block contenido %}
+{% set u = usuario_equipo(request) %}
+<section class="admin-inicio">
+  <p class="eyebrow">{{ u.rol_nombre }}</p>
+  <h1>Hola, {{ u.nombre.split(' ')[0] }}</h1>
+  <p class="subtitle">Esto es lo que puedes hacer con tu rol.</p>
+  <div class="admin-tarjetas">
+    {% for clave, titulo, ruta, descripcion in secciones %}
+    <a class="panel admin-tarjeta" href="{{ ruta }}">
+      <strong>{{ titulo }}</strong>
+      <span>{{ descripcion }}</span>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

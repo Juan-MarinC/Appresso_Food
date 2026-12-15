@@ -283,6 +283,36 @@ docs/                 diccionario de lógica, resumen académico y plan
 requirements.txt
 ```
 
+## Versión cliente y versión administrador
+
+| | Cliente (sin cuenta) | Equipo (con cuenta y rol) |
+|---|---|---|
+| Entrada | `/` | `/admin/login` → `/admin` |
+| Qué ve | Pedir (recoger en sede o domicilio), kiosko con gestos, turnos, seguimiento y pago de su pedido con el enlace privado | Según el rol: **cocina** y **domicilios** → Cocina; **caja** → Cocina, Facturas y descuentos; **administrador** → todo, incluidas las herramientas (pasarela, antifraude, logs, IA, laboratorio, red de gestos, proyecto) |
+
+- Contraseñas cifradas con scrypt; la cookie de sesión es `HttpOnly` y `SameSite=Lax`, y la base solo guarda su hash.
+  Cinco intentos fallidos en 15 minutos bloquean esa IP o ese correo. La contraseña y la dirección no quedan en `/logs`.
+- La API de la pasarela que usa el bot del profesor (`/api/transactions`, `/api/productos`, `/api/logs/http`, ...) sigue
+  pública. Los productos creados sin sesión no se venden en la tienda (si el administrador los guarda con PUT o PATCH,
+  pasan al menú), y sin sesión `/api/logs/http` solo muestra las peticiones de la pasarela; las APIs con datos del negocio (facturas, pagos, usuarios, calidad, integridad, IA) piden sesión.
+
+## Pagos reales con Wompi
+
+El cliente paga en la página segura de **Wompi** (Bancolombia): Nequi (aprueba en su app), tarjeta, PSE, Botón
+Bancolombia o Daviplata. Appresso nunca ve esos datos. El pedido queda pagado solo cuando el servidor confirma con Wompi
+la transacción (estado `APPROVED`, misma referencia, mismo monto y moneda), al volver el cliente o por el evento firmado.
+
+1. Cree la cuenta de comercio en [comercios.wompi.co](https://comercios.wompi.co) y en *Desarrolladores* copie las llaves
+   de **sandbox** (empiezan por `pub_test_`, `prv_test_`, `test_integrity_`, `test_events_`).
+2. Copie `.env.example` como `.env` y péguelas allí (el `.env` no se sube al repositorio ni a la imagen de Docker).
+3. En *Desarrolladores → URL de eventos* ponga `https://<su-url-publica>/api/pagos/wompi/eventos`.
+4. `docker compose up -d --build`. En sandbox: Nequi `3991111111` aprueba y `3992222222` rechaza; tarjeta
+   `4242 4242 4242 4242` aprueba.
+5. Para cobrar de verdad, Wompi aprueba el comercio (RUT, cuenta bancaria) y se cambian las llaves por las `prod_`.
+
+Sin llaves de Wompi la app sigue funcionando con un pago simulado que pasa por la pasarela antifraude del proyecto.
+Con Wompi configurado, ese pago simulado se desactiva.
+
 ## Cómo ejecutar la app
 
 ### Requisitos
@@ -358,15 +388,16 @@ docker compose down               # detener (los datos se conservan)
 - **El modelo de gestos ya entrenado viene dentro de la imagen** (`static/modelos/gestos/`, guardado en el repo): el
   kiosko `/gestos` lo carga solo y los clientes no tienen que entrenar nada. Para cambiarlo, se entrena en `/entrenar`
   desde el equipo (sin Docker), se sube al repo y se reconstruye: `docker compose up -d --build`.
-- **Cocina y /entrenar en Docker:** dentro del contenedor ninguna petición llega desde `127.0.0.1`, así que atender,
-  despachar, deshacer y guardar modelos quedan en solo lectura. El profesor evalúa la **pasarela de pagos**
-  (`/api/transactions`, `/transacciones`, `/antifraude`), que no lo necesita. Si el equipo debe operar cocina desde otro
-  dispositivo, arranque con `APPRESSO_ENTRENAMIENTO=1` (cualquiera con la URL podrá usarla) y luego vuelva sin él:
+- **Versión administrador:** el equipo entra en `/admin/login`. Cree la primera cuenta de administrador (la contraseña
+  se escribe sin mostrarse y se guarda cifrada; mínimo 10 caracteres con letras y números):
 
   ```powershell
-  $env:APPRESSO_ENTRENAMIENTO = "1"; docker compose up -d
-  Remove-Item Env:APPRESSO_ENTRENAMIENTO; docker compose up -d
+  docker compose exec app python -m appresso_food.equipo crear su-correo@dominio.com admin "Su nombre"
   ```
+
+  Después, desde **Administración** se crean las cuentas de caja, cocina y domicilios y se les asigna contraseña.
+  Sin Docker es lo mismo sin el `docker compose exec app`. Otros comandos: `... equipo lista` y
+  `... equipo contrasena correo@dominio.com`.
 
 ### Comprobar que todo funciona
 
